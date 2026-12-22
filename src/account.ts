@@ -110,8 +110,14 @@ export async function renderAccount(opts: AccountViewOptions) {
         email: 'البريد الإلكتروني',
         password: 'كلمة المرور',
         passHint: '8 أحرف على الأقل',
-        avatarLabel: 'صورة شخصية (اختياري)',
-        avatarHint: 'PNG أو JPG أو WebP · حتى 2 ميجابايت',
+        avatarLabel: 'ارفع صورة يظهر فيها الوجه',
+        avatarRequiredBadge: 'خطوة أساسية قبل إنشاء الحساب',
+        avatarHint: 'اختر صورة واضحة يظهر فيها وجهك · PNG أو JPG أو WebP · حتى 2 ميجابايت',
+        avatarChange: 'تغيير الصورة',
+        nextStep: 'التالي',
+        prevStep: 'السابق',
+        stepLabel: 'الخطوة',
+        ofLabel: 'من',
         terms: 'أوافق على الشروط وسياسة حذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.',
         loginBtn: 'تسجيل الدخول',
         signupBtn: 'إنشاء الحساب والدخول فوراً',
@@ -167,8 +173,14 @@ export async function renderAccount(opts: AccountViewOptions) {
         email: 'Email address',
         password: 'Password',
         passHint: 'At least 8 characters',
-        avatarLabel: 'Profile picture (optional)',
-        avatarHint: 'PNG, JPG or WebP · Up to 2 MB',
+        avatarLabel: 'Upload a photo showing your face',
+        avatarRequiredBadge: 'Required step before creating your account',
+        avatarHint: 'Choose a clear photo where your face is visible · PNG, JPG or WebP · Up to 2 MB',
+        avatarChange: 'Change photo',
+        nextStep: 'Next',
+        prevStep: 'Previous',
+        stepLabel: 'Step',
+        ofLabel: 'of',
         terms: 'I agree to the terms and 48-hour deletion policy for submitted and delivered files.',
         loginBtn: 'Sign in',
         signupBtn: 'Create account & enter',
@@ -346,139 +358,217 @@ export async function renderAccount(opts: AccountViewOptions) {
       });
     } else {
       let pickedAvatar: File | null = null;
-      const previewWrap = el('div', undefined, 'avatar-picker');
-      let previewNode = avatarNode(null, '?', 'avatar-lg');
-      const avatarInput = el('input');
-      avatarInput.type = 'file';
-      avatarInput.accept = 'image/png,image/jpeg,image/webp';
-      const avatarMeta = el('div', undefined, 'avatar-picker-meta');
-      avatarMeta.append(el('strong', t.avatarLabel), el('small', t.avatarHint), avatarInput);
-      previewWrap.append(previewNode, avatarMeta);
+      let pickedPreviewUrl = '';
+      let signupStep: 1 | 2 = 1;
 
-      avatarInput.addEventListener('change', () => {
-        const f = avatarInput.files?.[0] || null;
-        if (!f) return;
-        const vErr = validateAvatarFile(f, lang);
-        if (vErr) {
-          errorEl.textContent = vErr;
-          avatarInput.value = '';
-          pickedAvatar = null;
+      const drawSignupStep = () => {
+        form.replaceChildren();
+        errorEl.textContent = '';
+
+        const progressLabel = el('div', `${t.stepLabel} ${signupStep} ${t.ofLabel} 2`, 'progress-label');
+        const progressBar = el('div', undefined, 'progress');
+        progressBar.append(
+          el('span', undefined, 'filled'),
+          el('span', undefined, signupStep === 2 ? 'filled' : '')
+        );
+        form.append(progressLabel, progressBar);
+
+        if (signupStep === 1) {
+          const stepBox = el('div', undefined, 'avatar-step-box');
+          stepBox.append(el('span', t.avatarRequiredBadge, 'tag warning'));
+          stepBox.append(el('h2', t.avatarLabel));
+          stepBox.append(el('p', t.avatarHint, 'admin-date'));
+
+          let previewNode = pickedPreviewUrl
+            ? (() => {
+                const img = el('img', undefined, 'avatar avatar-xl');
+                img.src = pickedPreviewUrl;
+                img.alt = '';
+                return img;
+              })()
+            : avatarNode(null, '?', 'avatar-xl');
+
+          const uploadLabel = el('label', undefined, 'upload avatar-upload-box');
+          uploadLabel.append(el('strong', pickedAvatar ? t.avatarChange : t.avatarLabel));
+          uploadLabel.append(el('small', t.avatarHint));
+          const avatarInput = el('input');
+          avatarInput.type = 'file';
+          avatarInput.accept = 'image/png,image/jpeg,image/webp';
+          uploadLabel.append(avatarInput);
+
+          avatarInput.addEventListener('change', () => {
+            const f = avatarInput.files?.[0] || null;
+            if (!f) return;
+            const vErr = validateAvatarFile(f, lang);
+            if (vErr) {
+              errorEl.textContent = vErr;
+              avatarInput.value = '';
+              return;
+            }
+            errorEl.textContent = '';
+            if (pickedPreviewUrl) URL.revokeObjectURL(pickedPreviewUrl);
+            pickedAvatar = f;
+            pickedPreviewUrl = URL.createObjectURL(f);
+            const img = el('img', undefined, 'avatar avatar-xl');
+            img.src = pickedPreviewUrl;
+            img.alt = '';
+            previewNode.replaceWith(img);
+            previewNode = img;
+            uploadLabel.querySelector('strong')!.textContent = t.avatarChange;
+          });
+
+          const nextBtn = el('button', t.nextStep, 'primary');
+          nextBtn.type = 'button';
+          nextBtn.addEventListener('click', () => {
+            if (!pickedAvatar) {
+              errorEl.textContent = getApiErrorMessage('avatar_required', lang);
+              return;
+            }
+            signupStep = 2;
+            drawSignupStep();
+          });
+
+          stepBox.append(previewNode, uploadLabel);
+          form.append(stepBox, errorEl, nextBtn);
           return;
         }
-        errorEl.textContent = '';
-        pickedAvatar = f;
-        const url = URL.createObjectURL(f);
-        const img = el('img', undefined, 'avatar avatar-lg');
-        img.src = url;
-        img.alt = '';
-        previewNode.replaceWith(img);
-        previewNode = img;
-      });
 
-      const row = el('div', undefined, 'form-two-col');
-      const firstL = el('label', t.first);
-      const firstI = el('input');
-      firstI.required = true;
-      firstI.maxLength = 100;
-      firstI.autocomplete = 'given-name';
-      firstL.append(firstI);
+        // Step 2: Account details after face photo is uploaded
+        const chosenRow = el('div', undefined, 'avatar-chosen-row');
+        const thumb = el('img', undefined, 'avatar avatar-md');
+        thumb.src = pickedPreviewUrl;
+        thumb.alt = '';
+        const chosenMeta = el('div');
+        chosenMeta.append(el('strong', pickedAvatar?.name || t.avatarLabel));
+        const changeBtn = el('button', t.avatarChange, 'text-button copy-mini');
+        changeBtn.type = 'button';
+        changeBtn.addEventListener('click', () => {
+          signupStep = 1;
+          drawSignupStep();
+        });
+        chosenMeta.append(changeBtn);
+        chosenRow.append(thumb, chosenMeta);
 
-      const lastL = el('label', t.last);
-      const lastI = el('input');
-      lastI.required = true;
-      lastI.maxLength = 100;
-      lastI.autocomplete = 'family-name';
-      lastL.append(lastI);
-      row.append(firstL, lastL);
+        const row = el('div', undefined, 'form-two-col');
+        const firstL = el('label', t.first);
+        const firstI = el('input');
+        firstI.required = true;
+        firstI.maxLength = 100;
+        firstI.autocomplete = 'given-name';
+        firstL.append(firstI);
 
-      const emailL = el('label', t.email);
-      const emailI = el('input');
-      emailI.type = 'email';
-      emailI.dir = 'ltr';
-      emailI.required = true;
-      emailI.maxLength = 254;
-      emailI.autocomplete = 'email';
-      emailL.append(emailI);
+        const lastL = el('label', t.last);
+        const lastI = el('input');
+        lastI.required = true;
+        lastI.maxLength = 100;
+        lastI.autocomplete = 'family-name';
+        lastL.append(lastI);
+        row.append(firstL, lastL);
 
-      const passL = el('label', `${t.password} (${t.passHint})`);
-      const passI = el('input');
-      passI.type = 'password';
-      passI.dir = 'ltr';
-      passI.required = true;
-      passI.minLength = 8;
-      passI.maxLength = 128;
-      passI.autocomplete = 'new-password';
-      passL.append(passI);
+        const emailL = el('label', t.email);
+        const emailI = el('input');
+        emailI.type = 'email';
+        emailI.dir = 'ltr';
+        emailI.required = true;
+        emailI.maxLength = 254;
+        emailI.autocomplete = 'email';
+        emailL.append(emailI);
 
-      const termsL = el('label', undefined, 'check');
-      const termsC = el('input');
-      termsC.type = 'checkbox';
-      termsC.required = true;
-      const termsSpan = el('span');
-      if (ar) {
-        const l1 = el('a', 'الشروط والأحكام', 'inline-link');
-        l1.href = '/terms';
-        l1.target = '_blank';
-        l1.rel = 'noopener noreferrer';
-        const l2 = el('a', 'سياسة الخصوصية', 'inline-link');
-        l2.href = '/privacy';
-        l2.target = '_blank';
-        l2.rel = 'noopener noreferrer';
-        termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.');
-      } else {
-        const l1 = el('a', 'Terms of Service', 'inline-link');
-        l1.href = '/terms';
-        l1.target = '_blank';
-        l1.rel = 'noopener noreferrer';
-        const l2 = el('a', 'Privacy Policy', 'inline-link');
-        l2.href = '/privacy';
-        l2.target = '_blank';
-        l2.rel = 'noopener noreferrer';
-        termsSpan.append('I agree to the ', l1, ', ', l2, ', and 48-hour deletion of request and delivered files.');
-      }
-      termsL.append(termsC, termsSpan);
+        const passL = el('label', `${t.password} (${t.passHint})`);
+        const passI = el('input');
+        passI.type = 'password';
+        passI.dir = 'ltr';
+        passI.required = true;
+        passI.minLength = 8;
+        passI.maxLength = 128;
+        passI.autocomplete = 'new-password';
+        passL.append(passI);
 
-      const submitBtn = el('button', t.signupBtn, 'primary');
-      submitBtn.type = 'submit';
-      form.append(previewWrap, row, emailL, passL, termsL, errorEl, submitBtn);
-
-      form.addEventListener('submit', async e => {
-        e.preventDefault();
-        errorEl.textContent = '';
-        if (!termsC.checked) {
-          errorEl.textContent = getApiErrorMessage('terms_required', lang);
-          return;
+        const termsL = el('label', undefined, 'check');
+        const termsC = el('input');
+        termsC.type = 'checkbox';
+        termsC.required = true;
+        const termsSpan = el('span');
+        if (ar) {
+          const l1 = el('a', 'الشروط والأحكام', 'inline-link');
+          l1.href = '/terms';
+          l1.target = '_blank';
+          l1.rel = 'noopener noreferrer';
+          const l2 = el('a', 'سياسة الخصوصية', 'inline-link');
+          l2.href = '/privacy';
+          l2.target = '_blank';
+          l2.rel = 'noopener noreferrer';
+          termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.');
+        } else {
+          const l1 = el('a', 'Terms of Service', 'inline-link');
+          l1.href = '/terms';
+          l1.target = '_blank';
+          l1.rel = 'noopener noreferrer';
+          const l2 = el('a', 'Privacy Policy', 'inline-link');
+          l2.href = '/privacy';
+          l2.target = '_blank';
+          l2.rel = 'noopener noreferrer';
+          termsSpan.append('I agree to the ', l1, ', ', l2, ', and 48-hour deletion of request and delivered files.');
         }
-        submitBtn.disabled = true;
-        submitBtn.textContent = t.working;
-        try {
-          await signupAccount({
-            first: firstI.value.trim(),
-            last: lastI.value.trim(),
-            email: emailI.value.trim(),
-            password: passI.value,
-            terms: true,
-            avatarFile: pickedAvatar
-          });
-          // Instant sign-in with zero email confirmation!
-          const { data, error } = await supabase!.auth.signInWithPassword({
-            email: emailI.value.trim(),
-            password: passI.value
-          });
-          if (error || !data.session?.access_token) {
-            errorEl.textContent = getApiErrorMessage('unauthorized', lang);
+        termsL.append(termsC, termsSpan);
+
+        const actions = el('div', undefined, 'dialog-actions');
+        const backBtn = el('button', t.prevStep, 'secondary');
+        backBtn.type = 'button';
+        backBtn.addEventListener('click', () => {
+          signupStep = 1;
+          drawSignupStep();
+        });
+        const submitBtn = el('button', t.signupBtn, 'primary');
+        submitBtn.type = 'submit';
+        actions.append(backBtn, submitBtn);
+
+        form.append(chosenRow, row, emailL, passL, termsL, errorEl, actions);
+
+        form.onsubmit = async e => {
+          e.preventDefault();
+          errorEl.textContent = '';
+          if (!pickedAvatar) {
+            errorEl.textContent = getApiErrorMessage('avatar_required', lang);
             return;
           }
-          opts.onAuthChanged();
-          const fresh = await fetchAccountMe(data.session.access_token);
-          renderPortal(container, data.session.access_token, fresh, 'requests');
-        } catch (err) {
-          errorEl.textContent = getApiErrorMessage(err instanceof ApiError ? err.code : 'signup_failed', lang);
-        } finally {
-          submitBtn.disabled = false;
-          submitBtn.textContent = t.signupBtn;
-        }
-      });
+          if (!termsC.checked) {
+            errorEl.textContent = getApiErrorMessage('terms_required', lang);
+            return;
+          }
+          submitBtn.disabled = true;
+          submitBtn.textContent = t.working;
+          try {
+            await signupAccount({
+              first: firstI.value.trim(),
+              last: lastI.value.trim(),
+              email: emailI.value.trim(),
+              password: passI.value,
+              terms: true,
+              avatarFile: pickedAvatar
+            });
+            const { data, error } = await supabase!.auth.signInWithPassword({
+              email: emailI.value.trim(),
+              password: passI.value
+            });
+            if (error || !data.session?.access_token) {
+              errorEl.textContent = getApiErrorMessage('unauthorized', lang);
+              return;
+            }
+            if (pickedPreviewUrl) URL.revokeObjectURL(pickedPreviewUrl);
+            opts.onAuthChanged();
+            const fresh = await fetchAccountMe(data.session.access_token);
+            renderPortal(container, data.session.access_token, fresh, 'requests');
+          } catch (err) {
+            errorEl.textContent = getApiErrorMessage(err instanceof ApiError ? err.code : 'signup_failed', lang);
+          } finally {
+            submitBtn.disabled = false;
+            submitBtn.textContent = t.signupBtn;
+          }
+        };
+      };
+
+      drawSignupStep();
     }
 
     formHolder.append(form);
@@ -814,19 +904,6 @@ export async function renderAccount(opts: AccountViewOptions) {
       inp.accept = 'image/png,image/jpeg,image/webp';
       const meta = el('div', undefined, 'avatar-picker-meta');
       meta.append(el('strong', t.avatarLabel), el('small', t.avatarHint), inp);
-      if (data.profile.avatarUrl) {
-        const rmBtn = el('button', t.removeAvatar, 'text-button danger-text');
-        rmBtn.type = 'button';
-        rmBtn.addEventListener('click', () => {
-          removeAvatar = true;
-          nextAvatar = null;
-          inp.value = '';
-          const fallback = avatarNode(null, data.profile.name, 'avatar-lg');
-          prev.replaceWith(fallback);
-          prev = fallback;
-        });
-        meta.append(rmBtn);
-      }
       picker.append(prev, meta);
 
       const statusMsg = el('p', '', 'notice');

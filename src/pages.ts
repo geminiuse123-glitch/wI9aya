@@ -68,7 +68,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           heading: '1. البيانات التي نجمعها',
           bullets: [
             'بيانات الحساب: الاسم، اللقب، البريد الإلكتروني، وكلمة مرور مشفّرة (عبر Supabase Auth).',
-            'الصورة الشخصية (اختيارية): PNG أو JPG أو WebP بحجم أقصى 2 ميجابايت، محفوظة في مخزن خاص.',
+            'الصورة الشخصية (مطلوبة عند إنشاء الحساب — يظهر فيها الوجه): PNG أو JPG أو WebP بحجم أقصى 2 ميجابايت، محفوظة في مخزن خاص.',
             'محتوى الطلبات والإضافات: النصوص الملصقة وملفات PDF وDOC وDOCX التي تختار رفعها.',
             'رسائل الدعم المباشر: الرسائل المتبادلة بينك وبين فريق الدعم داخل حسابك.',
             'بيانات تقنية للحماية من السبام: بصمة مشفّرة (SHA-256 مملّحة) لتحديد معدل الطلبات، دون تخزين عنوان IP الخام في قاعدة البيانات.'
@@ -90,7 +90,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
             'يُحذف الملف الفعلي من مخزن Supabase Storage أولاً، ثم يُحذف سجله من قاعدة البيانات.'
           ],
           bullets: [
-            'حسابك الشخصي (الاسم والبريد والصورة الشخصية الاختيارية) ومحادثات الدعم تبقى محفوظة لتتمكن من العودة وتقديم طلبات جديدة.',
+            'حسابك الشخصي (الاسم والبريد والصورة الشخصية) ومحادثات الدعم تبقى محفوظة لتتمكن من العودة وتقديم طلبات جديدة.',
             'في حال تفعيل إشعارات البريد الإلكتروني، تخضع النسخ المستلمة في صندوق البريد أو لدى مزود الإرسال (Resend) لسياسات الاحتفاظ الخاصة بمزود البريد.',
             'تخضع النسخ الاحتياطية الدورية لقاعدة البيانات والسجلات التقنية لدى مزودي الاستضافة (Supabase وVercel) لمدد التدوير المعتمدة لديهم.'
           ]
@@ -236,7 +236,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           heading: '1. Data We Collect',
           bullets: [
             'Account details: first name, last name, email address, and encrypted password (via Supabase Auth).',
-            'Optional profile picture: PNG, JPG, or WebP (max 2 MB) stored in a private bucket.',
+            'Profile picture (required at signup — face visible): PNG, JPG, or WebP (max 2 MB) stored in a private bucket.',
             'Submissions & additions: pasted text and PDF, DOC, or DOCX files you upload.',
             'Support messages: direct conversation messages between you and our support team.',
             'Abuse-prevention data: salted SHA-256 hashes used for rate limiting — raw IP addresses are not stored in our database.'
@@ -258,7 +258,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
             'Actual binary objects are removed from Supabase Storage first, followed by database records.'
           ],
           bullets: [
-            'Your registered account (name, email, optional avatar) and support history remain active so you can sign back in anytime.',
+            'Your registered account (name, email, profile picture) and support history remain active so you can sign back in anytime.',
             'If email notifications are enabled, copies delivered to an inbox or email provider (Resend) follow that provider’s retention policy.',
             'Hosting backups and technical logs (Supabase / Vercel) rotate according to provider retention schedules.'
           ]

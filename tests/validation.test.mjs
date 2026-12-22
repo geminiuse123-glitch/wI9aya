@@ -61,7 +61,7 @@ test('verifyImageMagicBytes and validateAvatarBase64 enforce PNG/JPG/WebP', () =
   assert.equal(ok.avatar.contentType, 'image/png');
 });
 
-test('validateSignupInput enforces password length, terms, and optional avatar', () => {
+test('validateSignupInput enforces required avatar, password length, and terms', () => {
   const base = {
     first: 'سارة',
     last: 'علي',
@@ -73,6 +73,7 @@ test('validateSignupInput enforces password length, terms, and optional avatar',
   const ok = validateSignupInput(base);
   assert.equal(ok.error, undefined);
   assert.equal(ok.data.emailNormalized, 'sara@example.com');
+  assert.equal(validateSignupInput({ ...base, avatar: null }).error, 'avatar_required');
   assert.equal(validateSignupInput({ ...base, terms: false }).error, 'terms_required');
   assert.equal(validateSignupInput({ ...base, password: 'short' }).error, 'weak_password');
   assert.equal(validateSignupInput({ ...base, email: 'invalid' }).error, 'invalid_email');

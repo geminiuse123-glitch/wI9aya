@@ -269,6 +269,10 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
       `نوع الملف غير مدعوم${suffix}. الصيغ المقبولة فقط: PDF وDOC وDOCX.`,
       `Unsupported file format${suffix}. Only PDF, DOC, and DOCX files are accepted.`
     ],
+    avatar_required: [
+      'يرجى رفع صورة شخصية يظهر فيها وجهك بوضوح قبل إنشاء الحساب.',
+      'Please upload a profile photo showing your face clearly before creating your account.'
+    ],
     unsupported_avatar_type: [
       'صيغة الصورة غير مدعومة. استخدم PNG أو JPG أو WebP.',
       'Unsupported image format. Please use PNG, JPG, or WebP.'

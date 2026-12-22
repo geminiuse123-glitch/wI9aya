@@ -298,6 +298,7 @@ export function validateSignupInput(body) {
 
   const avatarCheck = validateAvatarBase64(body.avatar);
   if (avatarCheck.error) return { error: avatarCheck.error };
+  if (!avatarCheck.avatar) return { error: 'avatar_required' };
 
   return {
     data: {

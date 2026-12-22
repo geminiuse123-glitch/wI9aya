@@ -289,14 +289,21 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   assert.equal(s1.body.ok, true);
   const jwt1 = 'jwt-ahmed@student.edu';
 
+  // Signup without avatar must be rejected!
+  const missingAvatar = await invoke(account, {
+    body: { action: 'signup', first: 'بلا', last: 'صورة', email: 'noavatar@student.edu', password: 'Password123!', terms: true }
+  });
+  assert.equal(missingAvatar.status, 400);
+  assert.equal(missingAvatar.body.error, 'avatar_required');
+
   // Duplicate email rejected
   assert.equal((await invoke(account, {
-    body: { action: 'signup', first: 'X', last: 'Y', email: 'ahmed@student.edu', password: 'Password123!', terms: true }
+    body: { action: 'signup', first: 'X', last: 'Y', email: 'ahmed@student.edu', password: 'Password123!', terms: true, avatar: { name: 'a.png', content: PNG_BYTES.toString('base64') } }
   })).status, 409);
 
   // Second student account (for ownership check)
   await invoke(account, {
-    body: { action: 'signup', first: 'منى', last: 'حسن', email: 'mona@student.edu', password: 'Password123!', terms: true }
+    body: { action: 'signup', first: 'منى', last: 'حسن', email: 'mona@student.edu', password: 'Password123!', terms: true, avatar: { name: 'm.png', content: PNG_BYTES.toString('base64') } }
   });
   const jwt2 = 'jwt-mona@student.edu';
 
