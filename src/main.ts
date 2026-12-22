@@ -38,6 +38,7 @@ const copy = {
     add: 'إضافة شيء للملف', addTitle: 'إضافة إلى الطلب', addNotice: 'تدخل الإضافة الجديدة دورة انتظار تصل إلى 24 ساعة.',
     addSend: 'تسجيل الإضافة', added: 'تم تسجيل الإضافة في المعاينة.', trackCode: 'رقم التتبع',
     artLabel: 'مساحة العمل الأكاديمية', artCaption: 'تنسيق • مراجعة • إعداد', files: 'الملفات المختارة',
+    processing: 'تجهيز معاينة الطلب', phases: ['تجهيز معاينة الملف', 'ترتيب تفاصيل الطلب', 'إتمام المعاينة'],
     copyFail: 'تعذر النسخ. يمكنك تحديد الرقم ونسخه.'
   },
   en: {
@@ -66,6 +67,7 @@ const copy = {
     add: 'Add to this request', addTitle: 'Add to request', addNotice: 'A new addition enters a waiting period of up to 24 hours.',
     addSend: 'Record addition', added: 'Addition recorded in preview.', trackCode: 'Tracking number',
     artLabel: 'Academic workspace', artCaption: 'Format · Review · Prepare', files: 'Selected files',
+    processing: 'Preparing request preview', phases: ['Preparing file preview', 'Organizing request details', 'Finishing preview'],
     copyFail: 'Copy unavailable. Select and copy the number manually.'
   }
 };
@@ -83,7 +85,7 @@ const iconPaths: Record<string, string> = {
 function icon(name: string) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
 }
-const logo = `<svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#17665c"/><path d="M13 13h13l9 9v14H13z" fill="#e9f2e7"/><path d="M26 13v10h9" fill="#a8d2bd"/><path d="M18 26h12M18 30h9" stroke="#17665c" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+const logo = `<img class="logo-mark" src="${import.meta.env.BASE_URL}wi9ayah-mark.svg" alt="" width="46" height="46"/>`;
 const art = `<div class="art" aria-hidden="true">
   <div class="art-grid"></div><div class="art-ring ring-one"></div><div class="art-ring ring-two"></div>
   <svg class="paper-art" viewBox="0 0 420 330" fill="none">
@@ -111,7 +113,7 @@ function render() {
   document.querySelector('#app')!.innerHTML = `
     <div class="preview-banner" role="note">${language === 'ar' ? 'نسخة معاينة · استقبال الملفات الفعلي غير مفعّل بعد' : 'Preview · Live file submissions are not enabled yet'}</div>
     <header class="header"><div class="header-inner wrap">
-      <a class="brand" href="#home">${logo}<span><strong>WI9AYAH <b>PRO</b></strong><small>${t.brand}</small></span></a>
+      <a class="brand" href="#home" aria-label="WI9AYAH PRO">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
       <nav aria-label="${t.home}"><a class="nav-home" href="#home">${t.home}</a><a href="#services">${t.services}</a><a href="#process">${t.process}</a><a href="#track">${t.track}</a></nav>
       <div class="header-actions"><button class="language" id="language">${icon('globe')} ${language === 'ar' ? 'English' : 'العربية'}</button><button class="primary header-start" data-start="free">${t.start}</button></div>
     </div></header>
@@ -203,17 +205,48 @@ function drawWizard() {
     const error = dialog.querySelector<HTMLElement>('#error')!;
     if ((mode === 'addition' || step === 2) && !draft.files.length && !draft.text.trim()) { error.textContent = t.needContent; return; }
     if (mode === 'addition') {
-      if (activeRecord) activeRecord.additions.push({ created: Date.now(), text: draft.text, files: draft.files.map(file => ({ name: file.name, file })) });
-      dialog.innerHTML = `<div class="dialog-inner"><span class="success-icon">${icon('check')}</span><h2>${t.added}</h2><p>${t.addNotice}</p><button class="primary" id="done">${t.done}</button></div>`;
-      dialog.querySelector('#done')!.addEventListener('click', () => dialog.close()); return;
+      showProcessing(() => {
+        if (activeRecord) activeRecord.additions.push({ created: Date.now(), text: draft.text, files: draft.files.map(file => ({ name: file.name, file })) });
+        dialog.innerHTML = `<div class="dialog-inner"><span class="success-icon">${icon('check')}</span><h2>${t.added}</h2><p>${t.addNotice}</p><button class="primary" id="done">${t.done}</button></div>`;
+        dialog.querySelector('#done')!.addEventListener('click', () => dialog.close());
+      });
+      return;
     }
     if (step < 3) { step++; drawWizard(); return; }
     const random = Math.random().toString(36).slice(2,8).toUpperCase().padEnd(6,'0');
     const id = `WIQ-${random}`;
-    records.set(id, { id, service: selectedService, created: Date.now(), first: draft.first, last: draft.last, email: draft.email,
-      text: draft.text, files: draft.files.map(file => ({ name: file.name, file })), additions: [] });
-    showSuccess(id);
+    showProcessing(() => {
+      records.set(id, { id, service: selectedService, created: Date.now(), first: draft.first, last: draft.last, email: draft.email,
+        text: draft.text, files: draft.files.map(file => ({ name: file.name, file })), additions: [] });
+      showSuccess(id);
+    });
   });
+}
+function showProcessing(complete: () => void) {
+  const t = copy[language];
+  const dialog = document.querySelector<HTMLDialogElement>('#wizard')!;
+  dialog.innerHTML = `<div class="dialog-inner processing">
+    <div class="processing-art" aria-hidden="true"><span class="processing-orbit"></span>
+      <span class="processing-paper">${icon('file')}</span><span class="processing-spark">✦</span></div>
+    <div role="status" aria-live="polite"><h2>${t.processing}</h2><p id="processing-phase">${t.phases[0]}</p></div>
+    <div class="processing-track" aria-hidden="true"><span></span></div>
+    <div class="processing-dots" aria-hidden="true"><i class="current"></i><i></i><i></i></div>
+  </div>`;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { complete(); return; }
+  const timers: number[] = [];
+  const cancel = () => timers.forEach(timer => window.clearTimeout(timer));
+  dialog.addEventListener('close', cancel, { once: true });
+  [1, 2].forEach((phase, index) => {
+    timers.push(window.setTimeout(() => {
+      const label = dialog.querySelector('#processing-phase');
+      if (label) label.textContent = t.phases[phase];
+      dialog.querySelectorAll('.processing-dots i').forEach((dot, i) => dot.classList.toggle('current', i <= phase));
+    }, index === 0 ? 420 : 850));
+  });
+  timers.push(window.setTimeout(() => {
+    dialog.removeEventListener('close', cancel);
+    if (dialog.open) complete();
+  }, 1350));
 }
 function showSuccess(id: string) {
   const t = copy[language];

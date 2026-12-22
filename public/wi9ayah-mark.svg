@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">WI9AYAH PRO</title>
+  <rect width="64" height="64" rx="16" fill="#17665c"/>
+  <path d="M18 41c-3.6-5.3-5-11.1-5-17.6V17L32 9l19 8v6.4c0 6.5-1.4 12.3-5 17.6"
+    fill="none" stroke="#badbc5" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m19 25 13-6 13 6-13 6z" fill="#edc477"/>
+  <path d="m24 30 8 3.8 8-3.8v5.2L32 39l-8-3.8z" fill="#f4dfad"/>
+  <path d="M43 27v8" fill="none" stroke="#edc477" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="43" cy="36.5" r="1.8" fill="#edc477"/>
+  <path d="M14 42c7.1.3 13 3.3 17 7.3v5.5c-4.5-4.6-10.2-7.3-15.1-7.9z" fill="#e9f2e7"/>
+  <path d="M50 42c-7.1.3-13 3.3-17 7.3v5.5c4.5-4.6 10.2-7.3 15.1-7.9z" fill="#e9f2e7"/>
+</svg>
