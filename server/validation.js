@@ -1,0 +1,331 @@
+import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import {
+  MAX_DIRECT_BASE64_TOTAL_BYTES,
+  MAX_FILES_PER_SUBMISSION,
+  MAX_FILE_BYTES,
+  MAX_TEXT_LENGTH,
+  MAX_TOTAL_BYTES,
+  UPLOAD_TOKEN_TTL_MS
+} from './config.js';
+
+export const ALLOWED_MIME_TYPES = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+};
+
+export const TRACKING_CODE_REGEX = /^WIQ-[A-Z0-9]{6}$/;
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+// Unambiguous uppercase alphanumeric characters (excludes 0/O and 1/I for easier phone dictation/reading)
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateTrackingCode() {
+  return 'WIQ-' + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+}
+
+export function normalizeTrackingCode(value) {
+  return String(value ?? '').trim().toUpperCase();
+}
+
+export function normalizeEmail(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+export function sanitizeFilename(rawName) {
+  const base = String(rawName ?? '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop() || '';
+  // Remove ASCII control characters and dangerous chars, keep Arabic/Unicode letters
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+    .trim()
+    .slice(0, 200);
+  return cleaned;
+}
+
+export function getFileExtension(name) {
+  const idx = name.lastIndexOf('.');
+  if (idx <= 0 || idx === name.length - 1) return '';
+  return name.slice(idx + 1).toLowerCase();
+}
+
+export function isValidExtension(ext) {
+  return Object.prototype.hasOwnProperty.call(ALLOWED_MIME_TYPES, ext);
+}
+
+export function verifyFileMagicBytes(ext, bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (buf.length < 4) return false;
+
+  if (ext === 'pdf') {
+    // Standard PDF header starts with %PDF- (allow up to 1024-byte preamble per PDF spec)
+    const head = buf.subarray(0, Math.min(buf.length, 1024));
+    return head.includes(Buffer.from('%PDF-', 'ascii'));
+  }
+
+  if (ext === 'doc') {
+    // OLE2 Compound Binary File signature: D0 CF 11 E0 A1 B1 1A E1
+    const ole = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    return buf.length >= 8 && buf.subarray(0, 8).equals(ole);
+  }
+
+  if (ext === 'docx') {
+    // ZIP archive signature: PK\x03\x04, PK\x05\x06, or PK\x07\x08
+    const b0 = buf[0], b1 = buf[1], b2 = buf[2], b3 = buf[3];
+    if (b0 !== 0x50 || b1 !== 0x4b) return false;
+    return (b2 === 0x03 && b3 === 0x04) || (b2 === 0x05 && b3 === 0x06) || (b2 === 0x07 && b3 === 0x08);
+  }
+
+  return false;
+}
+
+export function sha256Hex(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function signUploadToken(payload, secret, ttlMs = UPLOAD_TOKEN_TTL_MS) {
+  const data = {
+    ...payload,
+    exp: Date.now() + ttlMs
+  };
+  const encoded = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyUploadToken(token, secret, expectedScope) {
+  if (typeof token !== 'string' || !secret) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = createHmac('sha256', secret).update(encoded).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!payload || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+    return null;
+  }
+
+  if (expectedScope) {
+    for (const [k, v] of Object.entries(expectedScope)) {
+      if (payload[k] !== v) return null;
+    }
+  }
+
+  return payload;
+}
+
+export function safeEqualStrings(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function validateFileManifest(rawFiles, hasText) {
+  if (rawFiles === undefined || rawFiles === null) rawFiles = [];
+  if (!Array.isArray(rawFiles)) return { error: 'invalid_files' };
+  if (rawFiles.length > MAX_FILES_PER_SUBMISSION) return { error: 'too_many_files' };
+  if (!hasText && rawFiles.length === 0) return { error: 'content_required' };
+
+  const files = [];
+  let total = 0;
+
+  for (const item of rawFiles) {
+    if (!item || typeof item !== 'object') return { error: 'invalid_files' };
+    const name = sanitizeFilename(item.name);
+    const ext = getFileExtension(name);
+    if (!name || !isValidExtension(ext)) return { error: 'unsupported_file_type' };
+
+    const size = Number(item.size);
+    if (!Number.isFinite(size) || !Number.isInteger(size) || size <= 0) {
+      return { error: 'invalid_file_size' };
+    }
+    if (size > MAX_FILE_BYTES) {
+      return { error: 'file_too_large' };
+    }
+    total += size;
+    if (total > MAX_TOTAL_BYTES) {
+      return { error: 'total_size_exceeded' };
+    }
+
+    files.push({
+      name,
+      ext,
+      size,
+      contentType: ALLOWED_MIME_TYPES[ext]
+    });
+  }
+
+  return { files, totalBytes: total };
+}
+
+export function validateBase64Files(rawFiles, hasText) {
+  if (rawFiles === undefined || rawFiles === null) rawFiles = [];
+  if (!Array.isArray(rawFiles)) return { error: 'invalid_files' };
+  if (rawFiles.length > MAX_FILES_PER_SUBMISSION) return { error: 'too_many_files' };
+  if (!hasText && rawFiles.length === 0) return { error: 'content_required' };
+
+  const files = [];
+  let total = 0;
+
+  for (const item of rawFiles) {
+    if (!item || typeof item.name !== 'string' || typeof item.content !== 'string') {
+      return { error: 'invalid_files' };
+    }
+    const name = sanitizeFilename(item.name);
+    const ext = getFileExtension(name);
+    if (!name || !isValidExtension(ext)) return { error: 'unsupported_file_type' };
+
+    const content = item.content.replace(/\s+/g, '');
+    if (!content || !/^[A-Za-z0-9+/]+={0,2}$/.test(content)) {
+      return { error: 'invalid_file_content' };
+    }
+
+    const bytes = Buffer.from(content, 'base64');
+    if (!bytes.length) return { error: 'invalid_file_size' };
+    if (bytes.length > MAX_FILE_BYTES) return { error: 'file_too_large' };
+    total += bytes.length;
+    if (total > MAX_DIRECT_BASE64_TOTAL_BYTES) return { error: 'total_size_exceeded' };
+
+    if (!verifyFileMagicBytes(ext, bytes)) {
+      return { error: 'invalid_file_content' };
+    }
+
+    files.push({
+      name,
+      ext,
+      size: bytes.length,
+      bytes,
+      contentType: ALLOWED_MIME_TYPES[ext],
+      sha256: sha256Hex(bytes)
+    });
+  }
+
+  return { files, totalBytes: total };
+}
+
+export function validatePrepareRequest(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  // Silent honeypot trap for automated spam bots
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+
+  const first = String(body.first ?? '').trim();
+  const last = String(body.last ?? '').trim();
+  const email = String(body.email ?? '').trim();
+  const text = String(body.text ?? '').trim();
+  const service = String(body.service ?? '').trim();
+  const lang = body.lang === 'en' ? 'en' : 'ar';
+
+  if (!first || !last) return { error: 'missing_name' };
+  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+  if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+  if (!['free', 'paid'].includes(service)) return { error: 'invalid_service' };
+  if (body.consent !== true) return { error: 'consent_required' };
+
+  const manifest = validateFileManifest(body.files, Boolean(text));
+  if (manifest.error) return { error: manifest.error };
+
+  return {
+    data: {
+      first,
+      last,
+      email,
+      emailNormalized: normalizeEmail(email),
+      text,
+      service,
+      lang,
+      files: manifest.files
+    }
+  };
+}
+
+export function validateDirectRequest(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+
+  const first = String(body.first ?? '').trim();
+  const last = String(body.last ?? '').trim();
+  const email = String(body.email ?? '').trim();
+  const text = String(body.text ?? '').trim();
+  const service = String(body.service ?? '').trim();
+  const lang = body.lang === 'en' ? 'en' : 'ar';
+
+  if (!first || !last) return { error: 'missing_name' };
+  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+  if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+  if (!['free', 'paid'].includes(service)) return { error: 'invalid_service' };
+  if (body.consent !== true) return { error: 'consent_required' };
+
+  const parsedFiles = validateBase64Files(body.files, Boolean(text));
+  if (parsedFiles.error) return { error: parsedFiles.error };
+
+  return {
+    data: {
+      first,
+      last,
+      email,
+      emailNormalized: normalizeEmail(email),
+      text,
+      service,
+      lang,
+      files: parsedFiles.files
+    }
+  };
+}
+
+export function validatePrepareAddition(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+
+  const code = normalizeTrackingCode(body.code);
+  if (!TRACKING_CODE_REGEX.test(code)) return { error: 'invalid_tracking_code' };
+
+  const text = String(body.text ?? '').trim();
+  if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+
+  const manifest = validateFileManifest(body.files, Boolean(text));
+  if (manifest.error) return { error: manifest.error };
+
+  return { data: { code, text, files: manifest.files } };
+}
+
+export function validateDirectAddition(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+
+  const code = normalizeTrackingCode(body.code);
+  if (!TRACKING_CODE_REGEX.test(code)) return { error: 'invalid_tracking_code' };
+
+  const text = String(body.text ?? '').trim();
+  if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+
+  const parsedFiles = validateBase64Files(body.files, Boolean(text));
+  if (parsedFiles.error) return { error: parsedFiles.error };
+
+  return { data: { code, text, files: parsedFiles.files } };
+}
