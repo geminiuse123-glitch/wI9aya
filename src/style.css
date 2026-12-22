@@ -133,9 +133,26 @@ h2 { font-size: clamp(28px, 3vw, 40px); color: #193e36; line-height: 1.35; margi
 .admin-support-panel > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; font-weight: 700; color: var(--deep); }
 .admin-support-body { padding: 0 14px 14px; display: grid; gap: 10px; }
 .password-section { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 8px; }
+.inline-link { color: var(--green); font-weight: 700; text-decoration: underline; }
+.footer-links { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+.static-main { padding-block: 42px 76px; }
+.static-card { max-width: 820px; margin-inline: auto; background: #fffefa; border: 1px solid var(--line); border-radius: 22px; padding: clamp(24px, 4vw, 44px); display: grid; gap: 18px; }
+.static-card h1 { font-size: clamp(30px, 4vw, 44px); margin-block: 0; }
+.static-updated { color: var(--muted); font-size: 13px; margin-top: -8px; }
+.static-intro { color: #2d4c45; font-size: clamp(16px, 1.5vw, 19px); line-height: 1.85; }
+.static-section { border-top: 1px solid var(--line); padding-top: 18px; display: grid; gap: 10px; }
+.static-section h2 { font-size: 21px; margin: 0; color: var(--deep); }
+.static-section p, .static-section li { color: var(--muted); line-height: 1.85; }
+.static-section ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 7px; }
+.faq-list { display: grid; gap: 10px; margin-top: 6px; }
+.faq-item { border: 1px solid var(--line); border-radius: 13px; background: #f7f9f4; padding: 14px 18px; }
+.faq-item summary { cursor: pointer; font-weight: 700; color: var(--deep); font-size: 16px; }
+.faq-item p { margin-top: 10px; color: var(--muted); line-height: 1.8; }
+.static-actions { display: flex; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 6px; }
 @media (max-width: 600px) {
   .form-two-col { grid-template-columns: 1fr; }
   .chat-bubble { max-width: 94%; }
+  .static-card { border-radius: 16px; }
 }
 .card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 17px; }
 .card-icon { width: 46px; height: 46px; }

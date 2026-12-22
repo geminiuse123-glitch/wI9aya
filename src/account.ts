@@ -414,7 +414,29 @@ export async function renderAccount(opts: AccountViewOptions) {
       const termsC = el('input');
       termsC.type = 'checkbox';
       termsC.required = true;
-      termsL.append(termsC, el('span', t.terms));
+      const termsSpan = el('span');
+      if (ar) {
+        const l1 = el('a', 'الشروط والأحكام', 'inline-link');
+        l1.href = '/terms';
+        l1.target = '_blank';
+        l1.rel = 'noopener noreferrer';
+        const l2 = el('a', 'سياسة الخصوصية', 'inline-link');
+        l2.href = '/privacy';
+        l2.target = '_blank';
+        l2.rel = 'noopener noreferrer';
+        termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.');
+      } else {
+        const l1 = el('a', 'Terms of Service', 'inline-link');
+        l1.href = '/terms';
+        l1.target = '_blank';
+        l1.rel = 'noopener noreferrer';
+        const l2 = el('a', 'Privacy Policy', 'inline-link');
+        l2.href = '/privacy';
+        l2.target = '_blank';
+        l2.rel = 'noopener noreferrer';
+        termsSpan.append('I agree to the ', l1, ', ', l2, ', and 48-hour deletion of request and delivered files.');
+      }
+      termsL.append(termsC, termsSpan);
 
       const submitBtn = el('button', t.signupBtn, 'primary');
       submitBtn.type = 'submit';

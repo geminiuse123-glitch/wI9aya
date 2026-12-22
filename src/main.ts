@@ -1,6 +1,7 @@
 import './style.css';
 import { clearAccountPolling, renderAccount } from './account';
 import { renderAdmin } from './admin';
+import { renderStaticPage, type StaticPageId } from './pages';
 import {
   ApiError,
   formatBytes,
@@ -110,6 +111,10 @@ const copy = {
     waitUntilLabel: 'فترة انتظار الدمج حتى',
     expiresLabel: 'الحذف التلقائي في',
     filesCount: 'الملفات المرسلة',
+    about: 'من نحن',
+    faq: 'الأسئلة الشائعة',
+    privacy: 'سياسة الخصوصية',
+    terms: 'الشروط والأحكام',
     authGateNotice: 'لإرسال طلب تنسيق مجاني أو إضافة ملفات، يرجى تسجيل الدخول أو إنشاء حسابك فوراً (بدون تفعيل البريد).'
   },
   en: {
@@ -197,6 +202,10 @@ const copy = {
     waitUntilLabel: 'Merge wait until',
     expiresLabel: 'Auto-deletion target',
     filesCount: 'Submitted files',
+    about: 'About us',
+    faq: 'FAQ',
+    privacy: 'Privacy policy',
+    terms: 'Terms',
     authGateNotice: 'Please sign in or create an account (no email confirmation needed) before submitting a request.'
   }
 };
@@ -233,21 +242,29 @@ const art = `<div class="art" aria-hidden="true">
     <path d="M65 82v18M56 91h18M350 123v12M344 129h12" stroke="#d2e3c7" stroke-width="2" stroke-linecap="round"/>
   </svg><div class="art-label"><span class="art-dot"></span><span id="art-label"></span></div></div>`;
 
-function getRoute(): 'home' | 'account' | 'admin' {
+function getRoute(): 'home' | 'account' | 'admin' | StaticPageId {
   const path = location.pathname.replace(/\/+$/, '');
   if (path === '/admin' || location.hash === '#admin') return 'admin';
   if (path === '/account' || location.hash === '#account') return 'account';
+  if (path === '/about' || location.hash === '#about') return 'about';
+  if (path === '/privacy' || location.hash === '#privacy') return 'privacy';
+  if (path === '/terms' || location.hash === '#terms') return 'terms';
+  if (path === '/faq' || location.hash === '#faq') return 'faq';
   return 'home';
 }
 
-function navigate(route: 'home' | 'account' | 'admin') {
+function navigatePath(target: string) {
   clearAccountPolling();
-  const target = route === 'home' ? '/' : route === 'account' ? '/account' : '/admin';
-  if (location.pathname !== target || location.hash) {
-    history.pushState(null, '', target);
+  const normalized = target.startsWith('/') ? target : `/${target}`;
+  if (location.pathname !== normalized || location.hash) {
+    history.pushState(null, '', normalized);
   }
   render();
   window.scrollTo(0, 0);
+}
+
+function navigate(route: 'home' | 'account' | 'admin') {
+  navigatePath(route === 'home' ? '/' : `/${route}`);
 }
 
 function setRobotsMeta(noindex: boolean) {
@@ -369,6 +386,24 @@ function render() {
     return;
   }
 
+  if (route === 'about' || route === 'privacy' || route === 'terms' || route === 'faq') {
+    clearAccountPolling();
+    setRobotsMeta(false);
+    renderStaticPage({
+      root: document.querySelector<HTMLElement>('#app')!,
+      page: route,
+      lang: language,
+      logo,
+      isLoggedIn: Boolean(currentAccessToken),
+      onToggleLanguage: () => {
+        language = language === 'ar' ? 'en' : 'ar';
+        render();
+      },
+      onNavigate: (p) => navigatePath(p)
+    });
+    return;
+  }
+
   clearAccountPolling();
   setRobotsMeta(false);
 
@@ -377,7 +412,7 @@ function render() {
   document.querySelector('#app')!.innerHTML = `
     <header class="header"><div class="header-inner wrap">
       <a class="brand" href="#home" aria-label="WI9AYAH PRO">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
-      <nav aria-label="${t.home}"><a class="nav-home" href="#home">${t.home}</a><a href="#services">${t.services}</a><a href="#process">${t.process}</a><a href="#track">${t.track}</a></nav>
+      <nav aria-label="${t.home}"><a class="nav-home" href="#home">${t.home}</a><a href="#services">${t.services}</a><a href="#process">${t.process}</a><a href="#track">${t.track}</a><a href="/about" data-nav="/about">${t.about}</a></nav>
       <div class="header-actions">
         <button class="language" id="language" type="button">${icon('globe')} ${language === 'ar' ? 'English' : 'العربية'}</button>
         <button class="secondary" id="header-account" type="button">${icon('user')} ${isLoggedIn ? t.myAccount : t.signIn}</button>
@@ -407,9 +442,15 @@ function render() {
         <form id="track-form"><div class="track-input"><input id="track-id" placeholder="${t.trackPlaceholder}" aria-label="${t.trackCode}" dir="ltr" maxlength="12" required/><button class="primary" id="track-submit" type="submit">${icon('search')} ${t.lookup}</button></div><div id="track-result" aria-live="polite"></div></form>
       </div></section>
     </main>
-    <footer><div class="wrap footer-inner"><span>${t.footer}</span><a href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a></div></footer>`;
+    <footer><div class="wrap footer-inner"><span>${t.footer}</span><div class="footer-links"><a href="/about" data-nav="/about">${t.about}</a><a href="/faq" data-nav="/faq">${t.faq}</a><a href="/privacy" data-nav="/privacy">${t.privacy}</a><a href="/terms" data-nav="/terms">${t.terms}</a></div><a href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a></div></footer>`;
 
   document.querySelector('#art-label')!.textContent = `${t.artLabel} · ${t.artCaption}`;
+  document.querySelectorAll<HTMLAnchorElement>('[data-nav]').forEach(a =>
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      navigatePath(a.dataset.nav || '/');
+    })
+  );
   document.querySelector('#language')!.addEventListener('click', () => {
     language = language === 'ar' ? 'en' : 'ar';
     render();
