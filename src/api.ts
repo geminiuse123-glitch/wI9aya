@@ -97,6 +97,7 @@ export interface AdminStatsDTO {
 
 export interface AdminListResponse {
   students: AdminStudentDTO[];
+  mailConfigured?: boolean;
   stats: AdminStatsDTO;
   generatedAt: string;
 }
@@ -492,9 +493,10 @@ export function fetchAdminStudents(token: string, query = '', status = 'all') {
   return adminFetch<AdminListResponse>(`/api/admin${qs ? `?${qs}` : ''}`, token);
 }
 
-export function fetchSignedFileUrl(token: string, fileId: string) {
+export function fetchSignedFileUrl(token: string, fileId: string, mode: 'download' | 'view' = 'download') {
+  const qs = mode === 'view' ? '&mode=view' : '';
   return adminFetch<{ url: string; name: string; contentType: string; size: number; expiresIn: number }>(
-    `/api/admin?action=file&id=${encodeURIComponent(fileId)}`,
+    `/api/admin?action=file&id=${encodeURIComponent(fileId)}${qs}`,
     token
   );
 }

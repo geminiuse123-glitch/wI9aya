@@ -76,6 +76,7 @@ export async function renderAdmin(
         empty: 'لا توجد طلبات مسجلة حالياً.',
         noMatches: 'لا توجد نتائج مطابقة للبحث.',
         download: 'تنزيل',
+        view: 'عرض',
         downloading: 'جارٍ التجهيز...',
         delete: 'حذف الطلب',
         deleteConfirm: 'هل تريد حذف هذا الطلب وجميع ملفاته نهائياً من قاعدة البيانات والتخزين؟',
@@ -86,7 +87,11 @@ export async function renderAdmin(
         mailSent: 'أُرسل البريد',
         mailFailed: 'تعذر البريد',
         mailPending: 'بانتظار الإرسال',
-        retryMail: 'إعادة إرسال البريد',
+        mailSkipped: 'محفوظ باللوحة (البريد غير مهيأ)',
+        mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا في لوحة التحكم. لتفعيل نسخ الإشعار البريدي أيضاً، أضف RESEND_API_KEY وMAIL_FROM في إعدادات Vercel.',
+        expandAll: 'توسيع الكل',
+        collapseAll: 'طي الكل',
+        retryMail: 'إرسال بالبريد',
         overduePrefix: 'توجد طلبات تجاوزت مدة الاحتفاظ (48 ساعة):',
         runCleanup: 'تشغيل الحذف الآن',
         cleanupDone: 'اكتمل التنظيف:'
@@ -121,6 +126,7 @@ export async function renderAdmin(
         empty: 'No requests are currently stored.',
         noMatches: 'No matching results.',
         download: 'Download',
+        view: 'View',
         downloading: 'Preparing...',
         delete: 'Delete request',
         deleteConfirm: 'Permanently delete this request and all its files from database and storage?',
@@ -131,7 +137,11 @@ export async function renderAdmin(
         mailSent: 'Email sent',
         mailFailed: 'Email failed',
         mailPending: 'Email pending',
-        retryMail: 'Retry email',
+        mailSkipped: 'Saved here (email not configured)',
+        mailBanner: 'All requests and files are saved and displayed completely in this dashboard. To also send email copies, add RESEND_API_KEY and MAIL_FROM in Vercel.',
+        expandAll: 'Expand all',
+        collapseAll: 'Collapse all',
+        retryMail: 'Send email',
         overduePrefix: 'Requests past 48h retention:',
         runCleanup: 'Run cleanup now',
         cleanupDone: 'Cleanup completed:'
@@ -280,6 +290,8 @@ export async function renderAdmin(
     const statusBanner = el('div', undefined, 'admin-alert hidden');
     statusBanner.setAttribute('aria-live', 'polite');
 
+    const mailBanner = el('div', t.mailBanner, 'admin-alert info hidden');
+
     const overdueBanner = el('div', undefined, 'admin-alert warning hidden');
     const overdueText = el('span');
     const cleanupBtn = el('button', t.runCleanup, 'secondary');
@@ -309,14 +321,25 @@ export async function renderAdmin(
       filterSelect.append(opt);
     }
 
+    const toggleExpandBtn = el('button', t.collapseAll, 'secondary');
+    toggleExpandBtn.type = 'button';
+    let allExpanded = true;
+    toggleExpandBtn.addEventListener('click', () => {
+      allExpanded = !allExpanded;
+      cards.querySelectorAll<HTMLDetailsElement>('details').forEach(d => {
+        d.open = allExpanded;
+      });
+      toggleExpandBtn.textContent = allExpanded ? t.collapseAll : t.expandAll;
+    });
+
     const refreshBtn = el('button', t.refresh, 'secondary');
     refreshBtn.type = 'button';
-    toolbar.append(searchLabel, filterSelect, refreshBtn);
+    toolbar.append(searchLabel, filterSelect, toggleExpandBtn, refreshBtn);
 
     const cards = el('div', undefined, 'admin-cards');
     cards.setAttribute('aria-live', 'polite');
 
-    container.append(heading, statusBanner, overdueBanner, statsEl, toolbar, cards);
+    container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, toolbar, cards);
 
     let lastData: AdminListResponse | null = null;
 
@@ -332,6 +355,7 @@ export async function renderAdmin(
 
     function mailBadge(state: string, errorCode: string | null) {
       if (state === 'sent') return el('span', t.mailSent, 'tag success');
+      if (state === 'skipped') return el('span', t.mailSkipped, 'tag info');
       if (state === 'failed') return el('span', errorCode ? `${t.mailFailed} (${errorCode})` : t.mailFailed, 'tag danger');
       return el('span', t.mailPending, 'tag warning');
     }
@@ -342,6 +366,25 @@ export async function renderAdmin(
         const li = el('li');
         const info = el('span', `${f.name} · ${formatBytes(f.size)}`);
         info.dir = 'auto';
+        const btnGroup = el('div', undefined, 'admin-meta');
+        if (f.contentType === 'application/pdf') {
+          const viewBtn = el('button', t.view, 'text-button');
+          viewBtn.type = 'button';
+          viewBtn.addEventListener('click', async () => {
+            viewBtn.disabled = true;
+            clearBanner();
+            try {
+              const signed = await fetchSignedFileUrl(token, f.id, 'view');
+              window.open(signed.url, '_blank', 'noopener,noreferrer');
+            } catch (err) {
+              const code = (err as { code?: string })?.code || 'service_error';
+              showBanner(getApiErrorMessage(code, lang), 'error');
+            } finally {
+              viewBtn.disabled = false;
+            }
+          });
+          btnGroup.append(viewBtn);
+        }
         const btn = el('button', t.download, 'text-button');
         btn.type = 'button';
         btn.addEventListener('click', async () => {
@@ -349,7 +392,7 @@ export async function renderAdmin(
           btn.textContent = t.downloading;
           clearBanner();
           try {
-            const signed = await fetchSignedFileUrl(token, f.id);
+            const signed = await fetchSignedFileUrl(token, f.id, 'download');
             const link = document.createElement('a');
             link.href = signed.url;
             link.download = signed.name;
@@ -363,7 +406,8 @@ export async function renderAdmin(
             btn.textContent = t.download;
           }
         });
-        li.append(info, btn);
+        btnGroup.append(btn);
+        li.append(info, btnGroup);
         list.append(li);
       }
       return list;
@@ -382,6 +426,12 @@ export async function renderAdmin(
         statsEl.append(box);
       }
 
+      if (data.mailConfigured === false) {
+        mailBanner.classList.remove('hidden');
+      } else {
+        mailBanner.classList.add('hidden');
+      }
+
       if (data.stats.overdueExpired > 0) {
         overdueBanner.classList.remove('hidden');
         overdueText.textContent = `${t.overduePrefix} ${data.stats.overdueExpired}`;
@@ -396,8 +446,13 @@ export async function renderAdmin(
         return;
       }
 
+      const shouldAutoOpen = Boolean(q) || data.students.length <= 10;
+      allExpanded = shouldAutoOpen;
+      toggleExpandBtn.textContent = allExpanded ? t.collapseAll : t.expandAll;
+
       for (const student of data.students) {
         const card = el('details', undefined, 'admin-card');
+        card.open = shouldAutoOpen;
         const summary = el('summary');
         const identity = el('div');
         identity.append(el('h2', student.name));
@@ -420,6 +475,7 @@ export async function renderAdmin(
         const cardBody = el('div', undefined, 'admin-card-body');
         for (const r of student.requests) {
           const detail = el('details', undefined, 'admin-request');
+          detail.open = shouldAutoOpen;
           const rSum = el('summary');
           const rTitle = el('span', `${t.request} · ${r.code} · ${r.service === 'free' ? t.free : t.paid}`);
           rSum.append(rTitle);
@@ -462,7 +518,7 @@ export async function renderAdmin(
           });
           actionsRow.append(statusSelect);
 
-          if (r.notificationState === 'failed' || r.notificationState === 'pending') {
+          if (data.mailConfigured !== false && (r.notificationState === 'failed' || r.notificationState === 'pending' || r.notificationState === 'skipped')) {
             const retryBtn = el('button', t.retryMail, 'secondary');
             retryBtn.type = 'button';
             retryBtn.addEventListener('click', async () => {
@@ -517,7 +573,7 @@ export async function renderAdmin(
             );
             if (a.files.length) section.append(renderFileList(a.files));
             if (a.text) section.append(el('p', a.text, 'admin-text'));
-            if (a.notificationState === 'failed' || a.notificationState === 'pending') {
+            if (data.mailConfigured !== false && (a.notificationState === 'failed' || a.notificationState === 'pending' || a.notificationState === 'skipped')) {
               const retryAdd = el('button', t.retryMail, 'text-button');
               retryAdd.type = 'button';
               retryAdd.addEventListener('click', async () => {

@@ -516,3 +516,36 @@ test('cleanup fails closed with 503 when CRON_SECRET missing', async () => {
   const res = await invokeHandler(cleanup, { method: 'GET' });
   assert.equal(res.status, 503);
 });
+
+test('intake saves request and returns notification=skipped when email is not configured yet', async () => {
+  const db = createMockSupabase();
+  const config = {
+    db,
+    mailKey: '',
+    mailFrom: '',
+    recipient: PRIVATE_RECIPIENT,
+    mailConfigured: false,
+    tokenSecret: 'upload-hmac-secret',
+    rateLimitSalt: 'salt-123',
+    allowedOrigins: []
+  };
+  const intake = createIntakeHandler({ getConfig: () => config });
+  const res = await invokeHandler(intake, {
+    body: {
+      action: 'prepare',
+      first: 'خالد',
+      last: 'يوسف',
+      email: 'khaled@student.edu',
+      service: 'free',
+      lang: 'ar',
+      consent: true,
+      text: 'طلب محفوظ مباشرة في لوحة التحكم',
+      files: []
+    }
+  });
+  assert.equal(res.status, 201);
+  assert.match(res.body.code, /^WIQ-[A-Z0-9]{6}$/);
+  assert.equal(res.body.notification, 'skipped');
+  assert.equal(db.tables.wi9ayah_requests.length, 1);
+  assert.equal(db.tables.wi9ayah_requests[0].notification_state, 'skipped');
+});

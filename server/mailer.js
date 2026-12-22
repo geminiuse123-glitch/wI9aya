@@ -113,7 +113,7 @@ export async function sendResendEmail({
   fetchImpl = globalThis.fetch
 }) {
   if (!mailKey || !mailFrom || !recipient) {
-    return { ok: false, state: 'failed', errorCode: 'mail_not_configured' };
+    return { ok: false, state: 'skipped', errorCode: 'mail_not_configured' };
   }
 
   try {

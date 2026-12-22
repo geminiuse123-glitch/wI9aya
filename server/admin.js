@@ -26,7 +26,8 @@ export function createAdminHandler({
         return respond(res, 200, {
           authorized: true,
           email: auth.admin.email,
-          role: auth.admin.role
+          role: auth.admin.role,
+          mailConfigured: Boolean(config.mailKey && config.mailFrom && config.recipient)
         });
       }
       if (action === 'file') {
@@ -68,6 +69,7 @@ export function createAdminHandler({
 
 async function handleSignedDownload(config, req, res) {
   const fileId = String(getQueryParam(req, 'id') || '').trim();
+  const mode = String(getQueryParam(req, 'mode') || 'download').trim();
   if (!UUID_REGEX.test(fileId)) {
     return respond(res, 400, { error: 'invalid_file_id' });
   }
@@ -82,9 +84,10 @@ async function handleSignedDownload(config, req, res) {
   if (!file || file.upload_state !== 'ready') return respond(res, 404, { error: 'not_found' });
 
   const bucket = file.storage_bucket || STORAGE_BUCKET;
+  const opts = mode === 'view' ? undefined : { download: file.original_name };
   const { data: signed, error: signErr } = await config.db.storage
     .from(bucket)
-    .createSignedUrl(file.storage_path, 60, { download: file.original_name });
+    .createSignedUrl(file.storage_path, 60, opts);
 
   if (signErr || !signed?.signedUrl) {
     return respond(res, 502, { error: 'download_unavailable' });
@@ -242,6 +245,7 @@ async function handleListStudents(config, req, res, nowFn) {
 
     return respond(res, 200, {
       students,
+      mailConfigured: Boolean(config.mailKey && config.mailFrom && config.recipient),
       stats: {
         students: students.length,
         requests: requestsCount,

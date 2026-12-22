@@ -87,6 +87,7 @@ h2 { font-size: clamp(28px, 3vw, 40px); color: #193e36; line-height: 1.35; margi
 .card-icon.warm { color: #835820; background: #f5e9d1; }
 .tag { display: inline-flex; align-items: center; background: #f0f3eb; color: #425e50; padding: 5px 10px; border-radius: 20px; font-size: 12px; font-weight: 700; }
 .tag.success { background: #e1f1e7; color: #155c44; }
+.tag.info { background: #e6eff2; color: #1e4d5f; }
 .tag.warning { background: #f5ead4; color: #704b1c; }
 .tag.danger { background: #fbecea; color: #902a21; }
 h3 { font-size: 21px; color: #23463c; margin-bottom: 5px; }

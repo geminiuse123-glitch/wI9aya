@@ -38,7 +38,7 @@ export function getIntakeConfig(env = process.env) {
   const recipient = env.REQUEST_RECIPIENT_EMAIL || '';
   const enabled = env.WI9AYAH_INTAKE_ENABLED === 'true';
 
-  if (!enabled || !supabaseUrl || !supabaseKey || !mailKey || !mailFrom || !recipient) {
+  if (!enabled || !supabaseUrl || !supabaseKey) {
     return null;
   }
 
@@ -51,6 +51,7 @@ export function getIntakeConfig(env = process.env) {
     mailKey,
     mailFrom,
     recipient,
+    mailConfigured: Boolean(mailKey && mailFrom && recipient),
     tokenSecret: env.UPLOAD_TOKEN_SECRET || supabaseKey,
     rateLimitSalt: env.RATE_LIMIT_SALT || supabaseKey,
     allowedOrigins: parseAllowedOrigins(env.ALLOWED_ORIGINS)
