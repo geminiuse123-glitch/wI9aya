@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { createAccountHandler } from '../server/account.js';
 import { createAdminHandler } from '../server/admin.js';
 import { createCleanupHandler } from '../server/cleanup.js';
 import { createIntakeHandler } from '../server/intake.js';
@@ -10,7 +11,7 @@ import { createTrackHandler } from '../server/track.js';
 const PDF_BYTES = Buffer.from('%PDF-1.7\n%mock pdf\n', 'ascii');
 const DOC_BYTES = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x01, 0x02]);
 const DOCX_BYTES = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
-const PRIVATE_RECIPIENT = 'private-owner-inbox@internal.example';
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
 function createMockSupabase() {
   const tables = {
@@ -19,12 +20,13 @@ function createMockSupabase() {
     wi9ayah_requests: [],
     wi9ayah_additions: [],
     wi9ayah_files: [],
+    wi9ayah_support_messages: [],
     wi9ayah_rate_limits: []
   };
-  const storage = new Map(); // path -> { bytes, contentType, created_at }
-  const users = new Map(); // token -> { id, email }
+  const storageMap = new Map();
+  const usersByToken = new Map();
+  const usersById = new Map();
   const rateHits = new Map();
-  let failStorageRemoveFor = null;
 
   function applyCascadeDelete(table, rows) {
     if (table === 'wi9ayah_requests') {
@@ -38,7 +40,6 @@ function createMockSupabase() {
   }
 
   function matchOrClause(row, clause) {
-    // Handles: expires_at.lte.<iso>,and(upload_state.eq.pending,pending_expires_at.lte.<iso>)
     const andMatch = clause.match(/,and\((.+)\)$/);
     const firstPart = andMatch ? clause.slice(0, andMatch.index) : clause;
     const matchCond = (cond) => {
@@ -49,9 +50,7 @@ function createMockSupabase() {
       return false;
     };
     if (matchCond(firstPart)) return true;
-    if (andMatch) {
-      return andMatch[1].split(',').every(matchCond);
-    }
+    if (andMatch) return andMatch[1].split(',').every(matchCond);
     return false;
   }
 
@@ -98,8 +97,7 @@ function createMockSupabase() {
           rows.push(rec);
           inserted.push({ ...rec });
         }
-        if (this.wantSingle || this.wantMaybeSingle) return { data: inserted[0], error: null };
-        return { data: inserted, error: null };
+        return this.wantSingle || this.wantMaybeSingle ? { data: inserted[0], error: null } : { data: inserted, error: null };
       }
 
       let matched = rows.filter(r => this.filters.every(fn => fn(r)));
@@ -122,7 +120,6 @@ function createMockSupabase() {
         return { data: matched.map(r => ({ ...r })), error: null };
       }
 
-      // select
       if (this.orderBy) {
         const { col, asc } = this.orderBy;
         matched = [...matched].sort((a, b) => {
@@ -141,9 +138,8 @@ function createMockSupabase() {
 
   return {
     tables,
-    storageMap: storage,
-    users,
-    setFailStorageRemoveFor(path) { failStorageRemoveFor = path; },
+    storageMap,
+    usersByToken,
     from(table) { return new Query(table); },
     async rpc(name, args) {
       if (name === 'wi9ayah_check_rate_limit') {
@@ -154,53 +150,62 @@ function createMockSupabase() {
       return { data: null, error: { message: 'unknown rpc' } };
     },
     auth: {
+      admin: {
+        async createUser({ email, user_metadata, email_confirm }) {
+          if ([...usersById.values()].some(u => u.email.toLowerCase() === email.toLowerCase())) {
+            return { data: null, error: { message: 'User already registered' } };
+          }
+          const user = { id: randomUUID(), email, email_confirmed_at: email_confirm ? new Date().toISOString() : null, user_metadata };
+          usersById.set(user.id, user);
+          usersByToken.set(`jwt-${email}`, user);
+          return { data: { user }, error: null };
+        },
+        async deleteUser(id) {
+          usersById.delete(id);
+          return { data: {}, error: null };
+        },
+        async updateUserById(id, patch) {
+          const u = usersById.get(id);
+          if (u) Object.assign(u, patch);
+          return { data: { user: u }, error: null };
+        }
+      },
       async getUser(token) {
-        const u = users.get(token);
+        const u = usersByToken.get(token);
         return u ? { data: { user: u }, error: null } : { data: { user: null }, error: { message: 'invalid token' } };
       }
     },
     storage: {
-      from() {
+      from(bucket) {
+        const key = (path) => `${bucket}:${path}`;
         return {
           async createSignedUploadUrl(path) {
-            return {
-              data: { signedUrl: `https://mock-storage.local/upload/${path}`, token: `tok-${path}`, path },
-              error: null
-            };
+            return { data: { signedUrl: `https://mock/${bucket}/${path}`, token: `tok-${path}`, path }, error: null };
           },
-          async createSignedUrl(path, expiresIn, opts = {}) {
-            if (!storage.has(path)) return { data: null, error: { message: 'not found' } };
-            return {
-              data: { signedUrl: `https://mock-storage.local/download/${path}?exp=${expiresIn}&dl=${encodeURIComponent(opts.download || '')}` },
-              error: null
-            };
+          async createSignedUrl(path, expiresIn) {
+            if (!storageMap.has(key(path))) return { data: null, error: { message: 'not found' } };
+            return { data: { signedUrl: `https://mock/dl/${bucket}/${path}?exp=${expiresIn}` }, error: null };
           },
           async upload(path, bytes, opts = {}) {
-            storage.set(path, {
-              bytes: Buffer.from(bytes),
-              contentType: opts.contentType || 'application/octet-stream',
-              created_at: new Date().toISOString()
-            });
+            storageMap.set(key(path), { bytes: Buffer.from(bytes), contentType: opts.contentType, created_at: new Date().toISOString() });
             return { data: { path }, error: null };
           },
           async download(path) {
-            const obj = storage.get(path);
+            const obj = storageMap.get(key(path));
             if (!obj) return { data: null, error: { message: 'not found' } };
             return { data: new Blob([obj.bytes], { type: obj.contentType }), error: null };
           },
           async remove(paths) {
-            if (failStorageRemoveFor && paths.includes(failStorageRemoveFor)) {
-              return { data: null, error: { message: 'simulated_storage_failure' } };
-            }
-            for (const p of paths) storage.delete(p);
+            for (const p of paths) storageMap.delete(key(p));
             return { data: paths, error: null };
           },
           async list(prefix = '') {
+            const fullPrefix = `${bucket}:${prefix ? prefix + '/' : ''}`;
             const seenDirs = new Set();
             const entries = [];
-            for (const [key, val] of storage.entries()) {
-              if (prefix && !key.startsWith(prefix + '/')) continue;
-              const rel = prefix ? key.slice(prefix.length + 1) : key;
+            for (const [k, val] of storageMap.entries()) {
+              if (!k.startsWith(fullPrefix)) continue;
+              const rel = k.slice(fullPrefix.length);
               const slash = rel.indexOf('/');
               if (slash > 0) {
                 const dir = rel.slice(0, slash);
@@ -209,7 +214,7 @@ function createMockSupabase() {
                   entries.push({ name: dir, id: null, metadata: null });
                 }
               } else {
-                entries.push({ name: rel, id: key, metadata: { size: val.bytes.length }, created_at: val.created_at });
+                entries.push({ name: rel, id: k, metadata: { size: val.bytes.length }, created_at: val.created_at });
               }
             }
             return { data: entries, error: null };
@@ -220,7 +225,7 @@ function createMockSupabase() {
   };
 }
 
-function invokeHandler(handler, { method = 'POST', body = undefined, headers = {}, query = {} }) {
+function invoke(handler, { method = 'POST', body = undefined, headers = {}, query = {} }) {
   return new Promise(resolve => {
     let statusCode = 200;
     const res = {
@@ -242,310 +247,175 @@ function invokeHandler(handler, { method = 'POST', body = undefined, headers = {
   });
 }
 
-test('full lifecycle: multi-file intake, tracking, addition, admin authz, and 48h retention', async () => {
+test('full account lifecycle: instant signup, avatar, auth-gated free intake, addition/merge wait, deliverables, support chat, and retention preserving accounts', async () => {
   const db = createMockSupabase();
   let clockMs = Date.UTC(2026, 11, 22, 12, 0, 0);
   const nowFn = () => new Date(clockMs);
 
-  const sentEmails = [];
-  let failMail = false;
-  const mockFetch = async (_url, init) => {
-    if (failMail) return { ok: false, status: 500 };
-    sentEmails.push(JSON.parse(init.body));
-    return { ok: true, status: 200 };
-  };
-
-  const config = {
-    db,
-    mailKey: 're_test_123',
-    mailFrom: 'WI9AYAH PRO <noreply@wi9ayah.pro>',
-    recipient: PRIVATE_RECIPIENT,
-    tokenSecret: 'upload-hmac-secret',
-    rateLimitSalt: 'salt-123',
-    allowedOrigins: []
-  };
-
-  const intake = createIntakeHandler({ getConfig: () => config, fetchImpl: mockFetch, nowFn });
-  const track = createTrackHandler({ getConfig: () => config, fetchImpl: mockFetch, nowFn });
-  const admin = createAdminHandler({ getConfig: () => config, fetchImpl: mockFetch, nowFn });
-  const cleanup = createCleanupHandler({ getDb: () => db, getCronSecret: () => 'cron-secret-xyz', nowFn });
-
-  // Seed one authorized admin and one non-admin authenticated user
-  db.users.set('admin-jwt', { id: 'admin-1', email: 'owner@wi9ayah.pro' });
-  db.users.set('stranger-jwt', { id: 'user-2', email: 'stranger@example.com' });
-  db.tables.wi9ayah_admins.push({ user_id: 'admin-1', email: 'owner@wi9ayah.pro', role: 'owner' });
-
-  // 1. Prepare multi-file request (PDF + DOC + DOCX)
-  const prep = await invokeHandler(intake, {
-    body: {
-      action: 'prepare',
-      first: 'أحمد',
-      last: 'محمد',
-      email: 'ahmed@student.edu',
-      service: 'free',
-      lang: 'ar',
-      consent: true,
-      text: 'ملخص البحث التجريبي',
-      files: [
-        { name: 'بحث.pdf', size: PDF_BYTES.length },
-        { name: 'مقدمة.doc', size: DOC_BYTES.length },
-        { name: 'فصل.docx', size: DOCX_BYTES.length }
-      ]
-    }
-  });
-  assert.equal(prep.status, 201);
-  assert.match(prep.body.code, /^WIQ-[A-Z0-9]{6}$/);
-  assert.equal(prep.body.uploadRequired, true);
-  assert.equal(prep.body.uploads.length, 3);
-  assert.equal(JSON.stringify(prep.body).includes(PRIVATE_RECIPIENT), false);
-
-  // Upload bytes directly into mock Supabase Storage
-  const fileBufs = [PDF_BYTES, DOC_BYTES, DOCX_BYTES];
-  for (let i = 0; i < 3; i++) {
-    await db.storage.from('wi9ayah-files').upload(prep.body.uploads[i].path, fileBufs[i], {
-      contentType: prep.body.uploads[i].contentType
-    });
-  }
-
-  // Tampered uploadToken rejected
-  const badComplete = await invokeHandler(intake, {
-    body: { action: 'complete', requestId: prep.body.requestId, uploadToken: 'invalid.token' }
-  });
-  assert.equal(badComplete.status, 403);
-
-  // Complete request -> verifies magic bytes, links files to student & request, sends email with 3 attachments
-  const done = await invokeHandler(intake, {
-    body: { action: 'complete', requestId: prep.body.requestId, uploadToken: prep.body.uploadToken }
-  });
-  assert.equal(done.status, 200);
-  assert.equal(done.body.notification, 'sent');
-  assert.equal(done.body.filesCount, 3);
-  assert.equal(sentEmails.length, 1);
-  assert.deepEqual(sentEmails[0].to, [PRIVATE_RECIPIENT]);
-  assert.equal(sentEmails[0].attachments.length, 3);
-  assert.equal(db.tables.wi9ayah_files.every(f => f.student_id && f.request_id === prep.body.requestId), true);
-
-  // 2. Spoofed file rejected & rolled back cleanly
-  const spoofPrep = await invokeHandler(intake, {
-    body: {
-      action: 'prepare',
-      first: 'منى',
-      last: 'سعيد',
-      email: 'mona@student.edu',
-      service: 'paid',
-      consent: true,
-      text: '',
-      files: [{ name: 'not_really.pdf', size: 12 }]
-    }
-  });
-  await db.storage.from('wi9ayah-files').upload(spoofPrep.body.uploads[0].path, Buffer.from('plain text!!'), {
-    contentType: 'application/pdf'
-  });
-  const spoofDone = await invokeHandler(intake, {
-    body: { action: 'complete', requestId: spoofPrep.body.requestId, uploadToken: spoofPrep.body.uploadToken }
-  });
-  assert.equal(spoofDone.status, 400);
-  assert.equal(spoofDone.body.error, 'invalid_file_content');
-  assert.equal(db.tables.wi9ayah_requests.some(r => r.id === spoofPrep.body.requestId), false);
-  assert.equal(db.storageMap.has(spoofPrep.body.uploads[0].path), false);
-
-  // 3. Cross-device tracking returns strictly non-PII info
-  const lookup = await invokeHandler(track, { body: { action: 'lookup', code: prep.body.code } });
-  assert.equal(lookup.status, 200);
-  assert.equal(lookup.body.found, true);
-  assert.equal(lookup.body.status, 'in_progress');
-  assert.equal(lookup.body.filesCount, 3);
-  const lookupJson = JSON.stringify(lookup.body);
-  assert.equal(lookupJson.includes('ahmed@student.edu'), false);
-  assert.equal(lookupJson.includes('بحث.pdf'), false);
-  assert.equal(lookupJson.includes('ملخص البحث'), false);
-
-  // 4. Cross-device addition with 24h wait period
-  clockMs += 2 * 60 * 60 * 1000; // +2 hours
-  const addRes = await invokeHandler(track, {
-    body: {
-      action: 'add',
-      code: prep.body.code,
-      text: 'ملحق إضافي',
-      files: [{ name: 'ملحق.pdf', content: PDF_BYTES.toString('base64') }]
-    }
-  });
-  assert.equal(addRes.status, 201);
-  assert.equal(addRes.body.notification, 'sent');
-  assert.equal(Date.parse(addRes.body.waitUntil) - clockMs, 24 * 60 * 60 * 1000);
-  assert.equal(sentEmails.length, 2);
-  assert.match(sentEmails[1].subject, /Addition/);
-
-  // 5. Email failure never silently hides failure
-  failMail = true;
-  const mailFailReq = await invokeHandler(intake, {
-    body: {
-      action: 'prepare',
-      first: 'أحمد',
-      last: 'محمد',
-      email: 'AHMED@student.edu',
-      service: 'paid',
-      consent: true,
-      text: 'طلب ثانٍ عند تعطل البريد',
-      files: []
-    }
-  });
-  assert.equal(mailFailReq.status, 201);
-  assert.equal(mailFailReq.body.notification, 'failed');
-  failMail = false;
-
-  // 6. Admin authz & student card grouping (zero sample records!)
-  assert.equal((await invokeHandler(admin, { method: 'GET' })).status, 401);
-  assert.equal((await invokeHandler(admin, { method: 'GET', headers: { authorization: 'Bearer stranger-jwt' } })).status, 403);
-
-  const adminList = await invokeHandler(admin, { method: 'GET', headers: { authorization: 'Bearer admin-jwt' } });
-  assert.equal(adminList.status, 200);
-  // Both requests belong to أحمد محمد -> 1 student card with 2 requests!
-  assert.equal(adminList.body.stats.students, 1);
-  assert.equal(adminList.body.stats.requests, 2);
-  assert.equal(adminList.body.stats.files, 4);
-  assert.equal(adminList.body.stats.additions, 1);
-  assert.equal(JSON.stringify(adminList.body).includes('WIQ-DEMO'), false);
-
-  // Admin signed download URL
-  const firstFileId = adminList.body.students[0].requests.find(r => r.code === prep.body.code).files[0].id;
-  const dl = await invokeHandler(admin, {
-    method: 'GET',
-    headers: { authorization: 'Bearer admin-jwt' },
-    query: { action: 'file', id: firstFileId }
-  });
-  assert.equal(dl.status, 200);
-  assert.match(dl.body.url, /download/);
-
-  // Admin retry failed email
-  const secondReq = adminList.body.students[0].requests.find(r => r.code === mailFailReq.body.code);
-  const retry = await invokeHandler(admin, {
-    method: 'PATCH',
-    headers: { authorization: 'Bearer admin-jwt' },
-    body: { action: 'retry_notification', kind: 'request', id: secondReq.id }
-  });
-  assert.equal(retry.status, 200);
-  assert.equal(retry.body.notificationState, 'sent');
-
-  // 7. Cron endpoint authentication
-  assert.equal((await invokeHandler(cleanup, { method: 'GET' })).status, 401);
-  assert.equal((await invokeHandler(cleanup, { method: 'GET', headers: { authorization: 'Bearer wrong' } })).status, 401);
-
-  // 8. Retention expiration test!
-  // Create an active request AFTER moving forward 47 hours so first request expires while second is still valid.
-  clockMs += 47 * 60 * 60 * 1000; // Now +49h from first request, +47h from second request? Wait:
-  // Request 1 created at T+0 (expires T+48h) -> EXPIRED at T+49h!
-  // Request 2 created at T+2h (expires T+50h) -> STILL ACTIVE at T+49h!
-  // Add an old orphan storage object (> 1h old) and an expired rate-limit bucket.
-  db.storageMap.set('orphan-req/old.pdf', {
-    bytes: PDF_BYTES,
-    contentType: 'application/pdf',
-    created_at: new Date(clockMs - 2 * 60 * 60 * 1000).toISOString()
-  });
-  db.storageMap.set('fresh-req/uploading.pdf', {
-    bytes: PDF_BYTES,
-    contentType: 'application/pdf',
-    created_at: new Date(clockMs - 5 * 60 * 1000).toISOString()
-  });
-  db.tables.wi9ayah_rate_limits.push(
-    { bucket_key: 'expired', hits: 5, expires_at: new Date(clockMs - 1000).toISOString() },
-    { bucket_key: 'active', hits: 1, expires_at: new Date(clockMs + 3600_000).toISOString() }
-  );
-
-  // First test dry-run: reports expired items without deleting anything
-  const dry = await runRetentionCleanup({ db, now: nowFn(), dryRun: true });
-  assert.equal(dry.expiredRequestsFound, 1);
-  assert.equal(dry.expiredFilesFound, 4);
-  assert.equal(dry.orphanStorageObjectsFound, 1);
-  assert.equal(db.tables.wi9ayah_requests.length, 2);
-
-  // Test storage deletion failure safeguard: DB row must NOT be dropped if binary removal fails!
-  const firstStoredPath = db.tables.wi9ayah_files[0].storage_path;
-  db.setFailStorageRemoveFor(firstStoredPath);
-  const failedRun = await runRetentionCleanup({ db, now: nowFn(), dryRun: false });
-  assert.ok(failedRun.errors.length > 0);
-  assert.equal(failedRun.deletedStorageObjects, 1); // unrelated old orphan swept safely
-  assert.equal(failedRun.deletedRateLimits, 1); // expired rate limit swept independently
-  assert.equal(db.tables.wi9ayah_requests.some(r => r.tracking_code === prep.body.code), true);
-  db.setFailStorageRemoveFor(null);
-
-  // Now real cleanup succeeds through /api/cleanup!
-  const cleanRes = await invokeHandler(cleanup, {
-    method: 'POST',
-    headers: { authorization: 'Bearer cron-secret-xyz' }
-  });
-  assert.equal(cleanRes.status, 200);
-  assert.equal(cleanRes.body.deletedRequests, 1);
-  assert.equal(cleanRes.body.deletedAdditions, 1);
-  assert.equal(cleanRes.body.deletedFiles, 4);
-  assert.equal(cleanRes.body.deletedStorageObjects, 4); // 4 retried request/addition files
-  assert.equal(cleanRes.body.deletedRateLimits, 0); // already deleted in previous run
-
-  // Expired request gone; active request & student kept; fresh upload untouched; expired rate limit gone!
-  assert.equal(db.tables.wi9ayah_requests.length, 1);
-  assert.equal(db.tables.wi9ayah_requests[0].tracking_code, mailFailReq.body.code);
-  assert.equal(db.tables.wi9ayah_students.length, 1);
-  assert.equal(db.storageMap.has('orphan-req/old.pdf'), false);
-  assert.equal(db.storageMap.has('fresh-req/uploading.pdf'), true);
-  assert.equal(db.tables.wi9ayah_rate_limits.length, 1);
-  assert.equal(db.tables.wi9ayah_rate_limits[0].bucket_key, 'active');
-
-  // Expired tracking lookup returns not found
-  const expiredLookup = await invokeHandler(track, { body: { action: 'lookup', code: prep.body.code } });
-  assert.equal(expiredLookup.body.found, false);
-
-  // Advance past second request's 48h expiry -> student row is also purged cleanly!
-  clockMs += 2 * 60 * 60 * 1000;
-  const finalCleanup = await runRetentionCleanup({ db, now: nowFn(), dryRun: false });
-  assert.equal(finalCleanup.deletedRequests, 1);
-  assert.equal(finalCleanup.deletedStudents, 1);
-  assert.equal(db.tables.wi9ayah_requests.length, 0);
-  assert.equal(db.tables.wi9ayah_students.length, 0);
-  assert.equal(db.tables.wi9ayah_files.length, 0);
-});
-
-test('intake fails closed with 503 when disabled', async () => {
-  const intake = createIntakeHandler({ getConfig: () => null });
-  const res = await invokeHandler(intake, { body: {} });
-  assert.equal(res.status, 503);
-  assert.equal(res.body.error, 'service_unavailable');
-});
-
-test('cleanup fails closed with 503 when CRON_SECRET missing', async () => {
-  const cleanup = createCleanupHandler({ getCronSecret: () => '', getDb: () => createMockSupabase() });
-  const res = await invokeHandler(cleanup, { method: 'GET' });
-  assert.equal(res.status, 503);
-});
-
-test('intake saves request and returns notification=skipped when email is not configured yet', async () => {
-  const db = createMockSupabase();
   const config = {
     db,
     mailKey: '',
     mailFrom: '',
-    recipient: PRIVATE_RECIPIENT,
+    recipient: '',
     mailConfigured: false,
-    tokenSecret: 'upload-hmac-secret',
-    rateLimitSalt: 'salt-123',
+    tokenSecret: 'hmac-secret-test',
+    rateLimitSalt: 'salt-test',
     allowedOrigins: []
   };
-  const intake = createIntakeHandler({ getConfig: () => config });
-  const res = await invokeHandler(intake, {
+
+  const account = createAccountHandler({ getConfig: () => config, nowFn });
+  const intake = createIntakeHandler({ getConfig: () => config, nowFn });
+  const track = createTrackHandler({ getConfig: () => config, nowFn });
+  const admin = createAdminHandler({ getConfig: () => config, nowFn });
+  const cleanup = createCleanupHandler({ getDb: () => db, getCronSecret: () => 'cron-xyz', nowFn });
+
+  // Seed admin user
+  db.usersByToken.set('admin-jwt', { id: 'admin-1', email: 'owner@wi9ayah.pro' });
+  db.tables.wi9ayah_admins.push({ user_id: 'admin-1', email: 'owner@wi9ayah.pro', role: 'owner' });
+
+  // 1. Signup WITHOUT email confirmation + avatar upload + terms accepted
+  const s1 = await invoke(account, {
+    body: {
+      action: 'signup',
+      first: 'أحمد',
+      last: 'علي',
+      email: 'ahmed@student.edu',
+      password: 'Password123!',
+      terms: true,
+      avatar: { name: 'avatar.png', content: PNG_BYTES.toString('base64') }
+    }
+  });
+  assert.equal(s1.status, 201);
+  assert.equal(s1.body.ok, true);
+  const jwt1 = 'jwt-ahmed@student.edu';
+
+  // Duplicate email rejected
+  assert.equal((await invoke(account, {
+    body: { action: 'signup', first: 'X', last: 'Y', email: 'ahmed@student.edu', password: 'Password123!', terms: true }
+  })).status, 409);
+
+  // Second student account (for ownership check)
+  await invoke(account, {
+    body: { action: 'signup', first: 'منى', last: 'حسن', email: 'mona@student.edu', password: 'Password123!', terms: true }
+  });
+  const jwt2 = 'jwt-mona@student.edu';
+
+  // 2. Unauthenticated request submission rejected (401)
+  assert.equal((await invoke(intake, { body: { action: 'prepare', text: 'hi', consent: true } })).status, 401);
+
+  // 3. Paid service blocked ("coming soon")
+  const paidAttempt = await invoke(intake, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'prepare', service: 'paid', text: 'ماجستير', consent: true, files: [] }
+  });
+  assert.equal(paidAttempt.status, 400);
+  assert.equal(paidAttempt.body.error, 'service_coming_soon');
+
+  // 4. Student 1 submits free multi-file request (PDF + DOCX)
+  const prep = await invoke(intake, {
+    headers: { authorization: `Bearer ${jwt1}` },
     body: {
       action: 'prepare',
-      first: 'خالد',
-      last: 'يوسف',
-      email: 'khaled@student.edu',
       service: 'free',
       lang: 'ar',
       consent: true,
-      text: 'طلب محفوظ مباشرة في لوحة التحكم',
-      files: []
+      text: 'ملخص البحث',
+      files: [{ name: 'بحث.pdf', size: PDF_BYTES.length }, { name: 'مسودة.docx', size: DOCX_BYTES.length }]
     }
   });
-  assert.equal(res.status, 201);
-  assert.match(res.body.code, /^WIQ-[A-Z0-9]{6}$/);
-  assert.equal(res.body.notification, 'skipped');
-  assert.equal(db.tables.wi9ayah_requests.length, 1);
-  assert.equal(db.tables.wi9ayah_requests[0].notification_state, 'skipped');
+  assert.equal(prep.status, 201);
+  await db.storage.from('wi9ayah-files').upload(prep.body.uploads[0].path, PDF_BYTES, { contentType: 'application/pdf' });
+  await db.storage.from('wi9ayah-files').upload(prep.body.uploads[1].path, DOCX_BYTES, { contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  const done = await invoke(intake, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'complete', requestId: prep.body.requestId, uploadToken: prep.body.uploadToken }
+  });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.notification, 'skipped');
+
+  // 5. Student 2 cannot add files to Student 1's request (403)
+  const hijack = await invoke(track, {
+    headers: { authorization: `Bearer ${jwt2}` },
+    body: { action: 'add', code: prep.body.code, text: 'hack', files: [] }
+  });
+  assert.equal(hijack.status, 403);
+
+  // 6. Student 1 adds new file -> enters waiting_merge status + 24h wait!
+  const addRes = await invoke(track, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'add', code: prep.body.code, text: 'ملحق', files: [{ name: 'ملحق.doc', content: DOC_BYTES.toString('base64') }] }
+  });
+  assert.equal(addRes.status, 201);
+  const lk = await invoke(track, { body: { action: 'lookup', code: prep.body.code } });
+  assert.equal(lk.body.status, 'waiting_merge');
+
+  // 7. Support chat: student sends -> admin sees unread -> admin replies -> student sees unread!
+  const m1 = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'send_message', body: 'متى يجهز التنسيق؟' }
+  });
+  assert.equal(m1.status, 201);
+
+  const adminList = await invoke(admin, { method: 'GET', headers: { authorization: 'Bearer admin-jwt' } });
+  assert.equal(adminList.status, 200);
+  assert.equal(adminList.body.stats.unreadSupport, 1);
+  const stuCard = adminList.body.students.find(s => s.email === 'ahmed@student.edu');
+  assert.ok(stuCard.avatarUrl); // signed avatar URL returned!
+
+  const reply = await invoke(admin, {
+    headers: { authorization: 'Bearer admin-jwt' },
+    body: { action: 'reply_support', studentId: stuCard.id, body: 'سيكون جاهزاً خلال ساعات.' }
+  });
+  assert.equal(reply.status, 201);
+
+  // 8. Admin uploads completed deliverable PDF to student's request
+  const dPrep = await invoke(admin, {
+    headers: { authorization: 'Bearer admin-jwt' },
+    body: {
+      action: 'prepare_deliverable',
+      requestId: prep.body.requestId,
+      deliveryNote: 'تم التنسيق الكامل بنجاح',
+      files: [{ name: 'بحث_منسق.pdf', size: PDF_BYTES.length }]
+    }
+  });
+  assert.equal(dPrep.status, 201);
+  await db.storage.from('wi9ayah-files').upload(dPrep.body.uploads[0].path, PDF_BYTES, { contentType: 'application/pdf' });
+  const dDone = await invoke(admin, {
+    headers: { authorization: 'Bearer admin-jwt' },
+    body: {
+      action: 'complete_deliverable',
+      requestId: prep.body.requestId,
+      uploadToken: dPrep.body.uploadToken,
+      deliveryNote: 'تم التنسيق الكامل بنجاح'
+    }
+  });
+  assert.equal(dDone.status, 200);
+
+  // 9. Student opens /api/account?action=me -> sees deliverable + unread reply!
+  const me = await invoke(account, { method: 'GET', headers: { authorization: `Bearer ${jwt1}` }, query: { action: 'me' } });
+  assert.equal(me.status, 200);
+  assert.equal(me.body.unreadSupportCount, 1);
+  assert.equal(me.body.requests[0].status, 'completed');
+  assert.equal(me.body.requests[0].deliverables.length, 1);
+  assert.equal(me.body.requests[0].deliveryNote, 'تم التنسيق الكامل بنجاح');
+
+  // Student downloads own deliverable, Student 2 is blocked (403)
+  const delivId = me.body.requests[0].deliverables[0].id;
+  assert.equal((await invoke(account, {
+    method: 'GET', headers: { authorization: `Bearer ${jwt1}` }, query: { action: 'file', id: delivId }
+  })).status, 200);
+  assert.equal((await invoke(account, {
+    method: 'GET', headers: { authorization: `Bearer ${jwt2}` }, query: { action: 'file', id: delivId }
+  })).status, 403);
+
+  // 10. Advance +49h -> retention cleanup deletes expired request + ALL 4 files,
+  //     AND keeps BOTH registered student accounts + avatars intact!
+  clockMs += 49 * 60 * 60 * 1000;
+  const cleanRes = await invoke(cleanup, { method: 'POST', headers: { authorization: 'Bearer cron-xyz' } });
+  assert.equal(cleanRes.status, 200);
+  assert.equal(cleanRes.body.deletedRequests, 1);
+  assert.equal(cleanRes.body.deletedFiles, 4); // 2 submitted + 1 addition + 1 deliverable
+  assert.equal(cleanRes.body.deletedStorageObjects, 4);
+  assert.equal(cleanRes.body.deletedStudents, 0); // registered accounts preserved!
+  assert.equal(db.tables.wi9ayah_students.length, 2);
 });

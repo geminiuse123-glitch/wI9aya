@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { requireUser } from './auth.js';
 import {
   getIntakeConfig,
   MAX_FILE_BYTES,
@@ -10,7 +11,7 @@ import {
 import { isOriginAllowed, readJsonBody, respond } from './http.js';
 import { buildNotificationEmail, sendResendEmail } from './mailer.js';
 import { checkRateLimit } from './rateLimit.js';
-import { downloadAndVerifyFiles, removeStoragePaths, upsertStudent } from './storageHelpers.js';
+import { downloadAndVerifyFiles, removeStoragePaths } from './storageHelpers.js';
 import {
   generateTrackingCode,
   signUploadToken,
@@ -59,6 +60,12 @@ export function createIntakeHandler({
       return respond(res, 403, { error: 'forbidden_origin' });
     }
 
+    // Must be logged in to submit a service request.
+    const auth = await requireUser(req, config.db);
+    if (!auth.ok) {
+      return respond(res, auth.status, { error: auth.error });
+    }
+
     let body;
     try {
       body = await readJsonBody(req);
@@ -71,14 +78,14 @@ export function createIntakeHandler({
     const action = body?.action || 'submit';
 
     if (action === 'complete') {
-      return handleCompleteRequest(config, body, res, fetchImpl, nowFn);
+      return handleCompleteRequest(config, auth, body, res, fetchImpl, nowFn);
     }
 
     const rl = await checkRateLimit({
       db: config.db,
       req,
       action: 'request_submit',
-      maxHits: 12,
+      maxHits: 15,
       windowSeconds: 3600,
       salt: config.rateLimitSalt
     });
@@ -87,21 +94,22 @@ export function createIntakeHandler({
     }
 
     if (action === 'prepare') {
-      return handlePrepareRequest(config, body, res, fetchImpl, nowFn);
+      return handlePrepareRequest(config, auth, body, res, fetchImpl, nowFn);
     }
 
     if (action === 'submit') {
-      return handleDirectRequest(config, body, res, fetchImpl, nowFn);
+      return handleDirectRequest(config, auth, body, res, fetchImpl, nowFn);
     }
 
     return respond(res, 400, { error: 'invalid_action' });
   };
 }
 
-async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
-  const parsed = validatePrepareRequest(body);
+async function handlePrepareRequest(config, auth, body, res, fetchImpl, nowFn) {
+  const parsed = validatePrepareRequest(body, { requireIdentity: false, allowPaid: false });
   if (parsed.error) return respond(res, 400, { error: parsed.error });
   const data = parsed.data;
+  const student = auth.student;
 
   const now = nowFn();
   const createdAt = now.toISOString();
@@ -110,19 +118,10 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
   const pendingExpiresAt = hasFiles ? new Date(now.getTime() + PENDING_UPLOAD_TTL_MS).toISOString() : null;
 
   try {
-    const { student, error: stuErr } = await upsertStudent(config.db, {
-      first: data.first,
-      last: data.last,
-      email: data.email,
-      emailNormalized: data.emailNormalized,
-      expiresAt
-    });
-    if (stuErr || !student) return respond(res, 502, { error: 'save_failed' });
-
     const { request, error: reqErr } = await insertRequestWithUniqueCode(config.db, {
       id: randomUUID(),
       student_id: student.id,
-      service: data.service,
+      service: 'free',
       text: data.text,
       status: 'in_progress',
       upload_state: hasFiles ? 'pending' : 'ready',
@@ -137,14 +136,13 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
     });
     if (reqErr || !request) return respond(res, 502, { error: 'save_failed' });
 
-    // Text-only request: finalize and send email immediately.
     if (!hasFiles) {
       const emailPayload = buildNotificationEmail({
         kind: 'request',
         idempotencyKey: request.id,
         trackingCode: request.tracking_code,
         student,
-        service: data.service,
+        service: 'free',
         text: data.text,
         files: [],
         createdAt,
@@ -179,7 +177,6 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
       });
     }
 
-    // Files present: create file rows + signed upload URLs.
     const fileRows = data.files.map(f => {
       const fileId = randomUUID();
       return {
@@ -187,6 +184,7 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
         student_id: student.id,
         request_id: request.id,
         addition_id: null,
+        role: 'submission',
         storage_bucket: STORAGE_BUCKET,
         storage_path: `${request.id}/${fileId}.${f.ext}`,
         original_name: f.name,
@@ -227,7 +225,7 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
     }
 
     const uploadToken = signUploadToken(
-      { scope: 'request_complete', requestId: request.id },
+      { scope: 'request_complete', requestId: request.id, studentId: student.id },
       config.tokenSecret
     );
 
@@ -244,7 +242,7 @@ async function handlePrepareRequest(config, body, res, fetchImpl, nowFn) {
   }
 }
 
-async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
+async function handleCompleteRequest(config, auth, body, res, fetchImpl, nowFn) {
   const requestId = String(body?.requestId ?? '').trim();
   const uploadToken = String(body?.uploadToken ?? '').trim();
   if (!UUID_REGEX.test(requestId) || !uploadToken) {
@@ -253,7 +251,8 @@ async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
 
   const verifiedToken = verifyUploadToken(uploadToken, config.tokenSecret, {
     scope: 'request_complete',
-    requestId
+    requestId,
+    studentId: auth.student.id
   });
   if (!verifiedToken) {
     return respond(res, 403, { error: 'invalid_upload_token' });
@@ -267,11 +266,10 @@ async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
       .maybeSingle();
 
     if (reqErr) return respond(res, 502, { error: 'service_error' });
-    if (!request || Date.parse(request.expires_at) <= nowFn().getTime()) {
+    if (!request || request.student_id !== auth.student.id || Date.parse(request.expires_at) <= nowFn().getTime()) {
       return respond(res, 404, { error: 'not_found' });
     }
 
-    // Idempotent completion if client retried after network drop
     if (request.upload_state === 'ready') {
       return respond(res, 200, {
         code: request.tracking_code,
@@ -280,19 +278,13 @@ async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
       });
     }
 
-    const { data: student, error: stuErr } = await config.db
-      .from('wi9ayah_students')
-      .select('id, email, first_name, last_name')
-      .eq('id', request.student_id)
-      .single();
-
-    if (stuErr || !student) return respond(res, 502, { error: 'service_error' });
-
+    const student = auth.student;
     const { data: fileRows, error: filesErr } = await config.db
       .from('wi9ayah_files')
       .select('*')
       .eq('request_id', request.id)
-      .is('addition_id', null);
+      .is('addition_id', null)
+      .eq('role', 'submission');
 
     if (filesErr) return respond(res, 502, { error: 'service_error' });
 
@@ -303,7 +295,6 @@ async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
     });
 
     if (verification.error) {
-      // Remove invalid uploaded objects & mark request failed cleanly
       const allPaths = (fileRows || []).map(f => f.storage_path);
       if (allPaths.length) await removeStoragePaths(config.db, allPaths, STORAGE_BUCKET);
       await config.db.from('wi9ayah_requests').delete().eq('id', request.id);
@@ -366,10 +357,11 @@ async function handleCompleteRequest(config, body, res, fetchImpl, nowFn) {
   }
 }
 
-async function handleDirectRequest(config, body, res, fetchImpl, nowFn) {
-  const parsed = validateDirectRequest(body);
+async function handleDirectRequest(config, auth, body, res, fetchImpl, nowFn) {
+  const parsed = validateDirectRequest(body, { requireIdentity: false, allowPaid: false });
   if (parsed.error) return respond(res, 400, { error: parsed.error });
   const data = parsed.data;
+  const student = auth.student;
 
   const now = nowFn();
   const createdAt = now.toISOString();
@@ -378,19 +370,10 @@ async function handleDirectRequest(config, body, res, fetchImpl, nowFn) {
   let createdRequestId = null;
 
   try {
-    const { student, error: stuErr } = await upsertStudent(config.db, {
-      first: data.first,
-      last: data.last,
-      email: data.email,
-      emailNormalized: data.emailNormalized,
-      expiresAt
-    });
-    if (stuErr || !student) return respond(res, 502, { error: 'save_failed' });
-
     const { request, error: reqErr } = await insertRequestWithUniqueCode(config.db, {
       id: randomUUID(),
       student_id: student.id,
-      service: data.service,
+      service: 'free',
       text: data.text,
       status: 'in_progress',
       upload_state: data.files.length ? 'pending' : 'ready',
@@ -425,6 +408,7 @@ async function handleDirectRequest(config, body, res, fetchImpl, nowFn) {
         student_id: student.id,
         request_id: request.id,
         addition_id: null,
+        role: 'submission',
         storage_bucket: STORAGE_BUCKET,
         storage_path: path,
         original_name: file.name,
@@ -456,7 +440,7 @@ async function handleDirectRequest(config, body, res, fetchImpl, nowFn) {
       idempotencyKey: request.id,
       trackingCode: request.tracking_code,
       student,
-      service: data.service,
+      service: 'free',
       text: data.text,
       files: data.files,
       createdAt,

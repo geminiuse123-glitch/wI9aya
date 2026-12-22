@@ -1,17 +1,22 @@
 import {
   deleteRequestRecord,
   fetchAdminStudents,
+  fetchAdminSupportMessages,
   fetchSignedFileUrl,
   formatBytes,
   getAdminSession,
   getApiErrorMessage,
+  replyAdminSupport,
   retryNotification,
   runAdminCleanup,
   updateRequestStatus,
+  uploadDeliverableFlow,
+  validateSelectedFiles,
   type AdminFileDTO,
   type AdminListResponse,
   type Language,
-  type RequestStatus
+  type RequestStatus,
+  type SupportMessageDTO
 } from './api';
 import { supabase } from './supabase';
 
@@ -37,6 +42,23 @@ function formatDateTime(iso: string, lang: Language): string {
   }
 }
 
+function avatarNode(avatarUrl: string | null, name: string): HTMLElement {
+  if (avatarUrl) {
+    const img = el('img', undefined, 'avatar avatar-md');
+    img.src = avatarUrl;
+    img.alt = name;
+    return img;
+  }
+  const initials = (name || 'W')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(p => p[0])
+    .join('')
+    .toUpperCase();
+  return el('span', initials || 'W', 'avatar avatar-fallback avatar-md');
+}
+
 export async function renderAdmin(
   root: HTMLElement,
   lang: Language,
@@ -47,8 +69,8 @@ export async function renderAdmin(
   const ar = lang === 'ar';
   const t = ar
     ? {
-        title: 'إدارة طلبات الطلاب',
-        subtitle: 'كل طالب وطلباته وملفاته وإضافاته في مكان واحد.',
+        title: 'إدارة طلبات الطلاب والحسابات',
+        subtitle: 'بطاقات الطلاب، الملفات المستلمة والمسلّمة، والرد المباشر على رسائل الدعم.',
         home: 'العودة للموقع',
         signInTitle: 'دخول الموظفين المخوّلين',
         signInHint: 'هذه الصفحة مخصصة لفريق العمل المصرح له فقط.',
@@ -59,21 +81,40 @@ export async function renderAdmin(
         signOut: 'تسجيل الخروج',
         notConfigured: 'إعداد Supabase غير متوفر في هذه البيئة.',
         search: 'ابحث بالاسم أو البريد أو رقم الطلب أو النص أو اسم الملف',
-        allStatuses: 'جميع الحالات',
+        allStatuses: 'جميع الحسابات والحالات',
+        unreadSupportFilter: 'رسائل دعم غير مقروءة',
         inProgress: 'قيد التنفيذ',
-        completed: 'مكتمل',
+        waitingMerge: 'في انتظار الدمج',
+        completed: 'جاهز للتسليم',
         cancelled: 'ملغى',
         refresh: 'تحديث',
-        loading: 'جارٍ تحميل الطلبات...',
-        students: 'الطلاب',
+        loading: 'جارٍ تحميل البيانات...',
+        students: 'الحسابات والطلاب',
         requests: 'الطلبات',
         files: 'الملفات',
-        additions: 'الإضافات',
+        unreadSupport: 'رسائل غير مقروءة',
         request: 'الطلب',
         free: 'تنسيق مجاني',
         paid: 'خدمة متقدمة',
+        registered: 'حساب مسجل',
         text: 'النص المرفق',
-        empty: 'لا توجد طلبات مسجلة حالياً.',
+        submittedFiles: 'الملفات المرسلة من الطالب',
+        deliveredFiles: 'الملفات المسلّمة للطالب',
+        deliverSectionTitle: 'تسليم الملف المنجز للطالب',
+        deliveryNotePlaceholder: 'ملاحظة اختيارية تظهر للطالب مع العمل المنجز...',
+        deliverFilesBtn: 'إرسال التسليم للطالب',
+        delivering: 'جارٍ الرفع والتسليم...',
+        deliveredOk: 'تم تسليم الملف للطالب وتحديث حالة الطلب إلى "جاهز للتسليم".',
+        supportTitle: 'محادثة الدعم المباشر',
+        supportUnreadBadge: 'رسائل جديدة',
+        supportOpen: 'فتح المحادثة والرد',
+        supportPlaceholder: 'اكتب رد الدعم للطالب...',
+        supportSend: 'إرسال الرد',
+        supportEmpty: 'لا توجد رسائل دعم لهذا الطالب بعد.',
+        studentLabel: 'الطالب',
+        staffLabel: 'فريق وقاية',
+        noRequests: 'لا توجد طلبات حالياً لهذا الحساب.',
+        empty: 'لا توجد حسابات أو طلبات مسجلة حالياً.',
         noMatches: 'لا توجد نتائج مطابقة للبحث.',
         download: 'تنزيل',
         view: 'عرض',
@@ -82,13 +123,13 @@ export async function renderAdmin(
         deleteConfirm: 'هل تريد حذف هذا الطلب وجميع ملفاته نهائياً من قاعدة البيانات والتخزين؟',
         createdAt: 'تاريخ الإرسال',
         expiresAt: 'موعد الحذف (48 ساعة)',
-        waitUntil: 'انتظار الإضافة (حتى 24 ساعة)',
+        waitUntil: 'انتظار الدمج (حتى 24 ساعة)',
         expiredBadge: 'منتهي الصلاحية',
         mailSent: 'أُرسل البريد',
         mailFailed: 'تعذر البريد',
         mailPending: 'بانتظار الإرسال',
-        mailSkipped: 'محفوظ باللوحة (البريد غير مهيأ)',
-        mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا في لوحة التحكم. لتفعيل نسخ الإشعار البريدي أيضاً، أضف RESEND_API_KEY وMAIL_FROM في إعدادات Vercel.',
+        mailSkipped: 'محفوظ باللوحة',
+        mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا في لوحة التحكم. لتفعيل نسخ البريد أيضاً أضف RESEND_API_KEY وMAIL_FROM في Vercel.',
         expandAll: 'توسيع الكل',
         collapseAll: 'طي الكل',
         retryMail: 'إرسال بالبريد',
@@ -97,8 +138,8 @@ export async function renderAdmin(
         cleanupDone: 'اكتمل التنظيف:'
       }
     : {
-        title: 'Student request management',
-        subtitle: 'Each student’s requests, files, and additions in one place.',
+        title: 'Student accounts & request management',
+        subtitle: 'Student cards, submitted & delivered files, and direct support replies.',
         home: 'Back to website',
         signInTitle: 'Authorized staff sign in',
         signInHint: 'This area is restricted to authorized personnel only.',
@@ -109,21 +150,40 @@ export async function renderAdmin(
         signOut: 'Sign out',
         notConfigured: 'Supabase is not configured in this environment.',
         search: 'Search by name, email, tracking code, text, or filename',
-        allStatuses: 'All statuses',
+        allStatuses: 'All accounts & statuses',
+        unreadSupportFilter: 'Unread support messages',
         inProgress: 'In progress',
-        completed: 'Completed',
+        waitingMerge: 'Waiting to merge',
+        completed: 'Ready / Delivered',
         cancelled: 'Cancelled',
         refresh: 'Refresh',
-        loading: 'Loading requests...',
-        students: 'Students',
+        loading: 'Loading data...',
+        students: 'Accounts & students',
         requests: 'Requests',
         files: 'Files',
-        additions: 'Additions',
+        unreadSupport: 'Unread support',
         request: 'Request',
         free: 'Free formatting',
         paid: 'Advanced service',
+        registered: 'Registered account',
         text: 'Attached text',
-        empty: 'No requests are currently stored.',
+        submittedFiles: 'Files submitted by student',
+        deliveredFiles: 'Files delivered to student',
+        deliverSectionTitle: 'Deliver completed work',
+        deliveryNotePlaceholder: 'Optional note shown to the student with delivered files...',
+        deliverFilesBtn: 'Send delivery to student',
+        delivering: 'Uploading & delivering...',
+        deliveredOk: 'Work delivered and request marked Ready / Delivered.',
+        supportTitle: 'Direct support chat',
+        supportUnreadBadge: 'new',
+        supportOpen: 'Open chat & reply',
+        supportPlaceholder: 'Write a support reply...',
+        supportSend: 'Send reply',
+        supportEmpty: 'No support messages from this student yet.',
+        studentLabel: 'Student',
+        staffLabel: 'WI9AYAH Support',
+        noRequests: 'No active requests for this account.',
+        empty: 'No accounts or requests stored yet.',
         noMatches: 'No matching results.',
         download: 'Download',
         view: 'View',
@@ -132,13 +192,13 @@ export async function renderAdmin(
         deleteConfirm: 'Permanently delete this request and all its files from database and storage?',
         createdAt: 'Submitted',
         expiresAt: '48h deletion target',
-        waitUntil: 'Addition wait (up to 24h)',
+        waitUntil: 'Merge wait (up to 24h)',
         expiredBadge: 'Expired',
         mailSent: 'Email sent',
         mailFailed: 'Email failed',
         mailPending: 'Email pending',
-        mailSkipped: 'Saved here (email not configured)',
-        mailBanner: 'All requests and files are saved and displayed completely in this dashboard. To also send email copies, add RESEND_API_KEY and MAIL_FROM in Vercel.',
+        mailSkipped: 'Saved in dashboard',
+        mailBanner: 'All requests and files are saved here. To also send email copies, add RESEND_API_KEY and MAIL_FROM in Vercel.',
         expandAll: 'Expand all',
         collapseAll: 'Collapse all',
         retryMail: 'Send email',
@@ -166,8 +226,7 @@ export async function renderAdmin(
   const body = root.querySelector<HTMLElement>('#admin-body')!;
 
   if (!supabase) {
-    const notice = el('div', t.notConfigured, 'admin-alert warning');
-    body.append(notice);
+    body.append(el('div', t.notConfigured, 'admin-alert warning'));
     return;
   }
 
@@ -249,8 +308,7 @@ export async function renderAdmin(
           renderDashboardView(body, data.session.access_token, check.email);
         } catch (err) {
           await supabase!.auth.signOut().catch(() => {});
-          const code = (err as { code?: string })?.code || 'forbidden';
-          errorEl.textContent = getApiErrorMessage(code, lang);
+          errorEl.textContent = getApiErrorMessage((err as { code?: string })?.code || 'forbidden', lang);
         }
       } finally {
         submitBtn.disabled = false;
@@ -281,8 +339,7 @@ export async function renderAdmin(
     const heading = el('div', undefined, 'admin-heading');
     heading.append(el('span', 'WI9AYAH PRO / ADMIN', 'kicker'));
     heading.append(el('h1', t.title));
-    const subRow = el('p', t.subtitle);
-    heading.append(subRow);
+    heading.append(el('p', t.subtitle));
     const staffNote = el('p', email, 'admin-staff-email');
     staffNote.dir = 'ltr';
     heading.append(staffNote);
@@ -312,7 +369,9 @@ export async function renderAdmin(
     filterSelect.setAttribute('aria-label', t.allStatuses);
     for (const [val, label] of [
       ['all', t.allStatuses],
+      ['unread_support', t.unreadSupportFilter],
       ['in_progress', t.inProgress],
+      ['waiting_merge', t.waitingMerge],
       ['completed', t.completed],
       ['cancelled', t.cancelled]
     ] as const) {
@@ -326,7 +385,7 @@ export async function renderAdmin(
     let allExpanded = true;
     toggleExpandBtn.addEventListener('click', () => {
       allExpanded = !allExpanded;
-      cards.querySelectorAll<HTMLDetailsElement>('details').forEach(d => {
+      cards.querySelectorAll<HTMLDetailsElement>(':scope > details').forEach(d => {
         d.open = allExpanded;
       });
       toggleExpandBtn.textContent = allExpanded ? t.collapseAll : t.expandAll;
@@ -340,8 +399,6 @@ export async function renderAdmin(
     cards.setAttribute('aria-live', 'polite');
 
     container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, toolbar, cards);
-
-    let lastData: AdminListResponse | null = null;
 
     function showBanner(msg: string, tone: 'info' | 'warning' | 'error' = 'info') {
       statusBanner.className = `admin-alert ${tone}`;
@@ -360,10 +417,10 @@ export async function renderAdmin(
       return el('span', t.mailPending, 'tag warning');
     }
 
-    function renderFileList(files: AdminFileDTO[]) {
+    function renderFileList(files: AdminFileDTO[], highlight = false) {
       const list = el('ul', undefined, 'admin-files');
       for (const f of files) {
-        const li = el('li');
+        const li = el('li', undefined, highlight ? 'file-row-delivered' : undefined);
         const info = el('span', `${f.name} · ${formatBytes(f.size)}`);
         info.dir = 'auto';
         const btnGroup = el('div', undefined, 'admin-meta');
@@ -377,8 +434,7 @@ export async function renderAdmin(
               const signed = await fetchSignedFileUrl(token, f.id, 'view');
               window.open(signed.url, '_blank', 'noopener,noreferrer');
             } catch (err) {
-              const code = (err as { code?: string })?.code || 'service_error';
-              showBanner(getApiErrorMessage(code, lang), 'error');
+              showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
             } finally {
               viewBtn.disabled = false;
             }
@@ -399,8 +455,7 @@ export async function renderAdmin(
             link.rel = 'noopener noreferrer';
             link.click();
           } catch (err) {
-            const code = (err as { code?: string })?.code || 'service_error';
-            showBanner(getApiErrorMessage(code, lang), 'error');
+            showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
           } finally {
             btn.disabled = false;
             btn.textContent = t.download;
@@ -413,24 +468,103 @@ export async function renderAdmin(
       return list;
     }
 
+    function renderSupportSection(studentId: string, unreadCount: number, totalCount: number): HTMLElement {
+      const box = el('details', undefined, 'admin-support-panel');
+      const sum = el('summary');
+      const label = el('span', `${t.supportTitle} (${totalCount})`);
+      sum.append(label);
+      const badge = el('span', `${unreadCount} ${t.supportUnreadBadge}`, 'tag danger');
+      if (unreadCount === 0) badge.classList.add('hidden');
+      sum.append(badge);
+      box.append(sum);
+
+      const inner = el('div', undefined, 'admin-support-body');
+      const thread = el('div', undefined, 'chat-thread');
+      const form = el('form', undefined, 'chat-form');
+      const textarea = el('textarea');
+      textarea.rows = 2;
+      textarea.maxLength = 5000;
+      textarea.placeholder = t.supportPlaceholder;
+      textarea.required = true;
+      const sendBtn = el('button', t.supportSend, 'primary');
+      sendBtn.type = 'submit';
+      form.append(textarea, sendBtn);
+      inner.append(thread, form);
+      box.append(inner);
+
+      let loaded = false;
+      function drawMsgs(msgs: SupportMessageDTO[]) {
+        thread.replaceChildren();
+        if (!msgs.length) {
+          thread.append(el('p', t.supportEmpty, 'admin-empty'));
+          return;
+        }
+        for (const m of msgs) {
+          const isStaff = m.senderRole === 'admin';
+          const bubble = el('div', undefined, `chat-bubble ${isStaff ? 'mine' : 'theirs'}`);
+          const meta = el('div', undefined, 'chat-meta');
+          meta.append(el('strong', isStaff ? t.staffLabel : t.studentLabel), el('small', formatDateTime(m.createdAt, lang)));
+          bubble.append(meta, el('p', m.body));
+          thread.append(bubble);
+        }
+        thread.scrollTop = thread.scrollHeight;
+      }
+
+      async function loadMsgs() {
+        try {
+          const res = await fetchAdminSupportMessages(token, studentId);
+          drawMsgs(res.messages);
+          badge.classList.add('hidden');
+          label.textContent = `${t.supportTitle} (${res.messages.length})`;
+        } catch (err) {
+          showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+        }
+      }
+
+      box.addEventListener('toggle', () => {
+        if (box.open && !loaded) {
+          loaded = true;
+          void loadMsgs();
+        }
+      });
+
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        const text = textarea.value.trim();
+        if (!text) return;
+        sendBtn.disabled = true;
+        try {
+          await replyAdminSupport(token, studentId, text);
+          textarea.value = '';
+          await loadMsgs();
+        } catch (err) {
+          showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+        } finally {
+          sendBtn.disabled = false;
+        }
+      });
+
+      if (unreadCount > 0) {
+        box.open = true;
+      }
+      return box;
+    }
+
     function renderData(data: AdminListResponse) {
       statsEl.replaceChildren();
       for (const [label, value] of [
         [t.students, data.stats.students],
         [t.requests, data.stats.requests],
         [t.files, data.stats.files],
-        [t.additions, data.stats.additions]
+        [t.unreadSupport, data.stats.unreadSupport]
       ] as const) {
         const box = el('div');
         box.append(el('strong', String(value)), el('span', label));
         statsEl.append(box);
       }
 
-      if (data.mailConfigured === false) {
-        mailBanner.classList.remove('hidden');
-      } else {
-        mailBanner.classList.add('hidden');
-      }
+      if (data.mailConfigured === false) mailBanner.classList.remove('hidden');
+      else mailBanner.classList.add('hidden');
 
       if (data.stats.overdueExpired > 0) {
         overdueBanner.classList.remove('hidden');
@@ -452,19 +586,24 @@ export async function renderAdmin(
 
       for (const student of data.students) {
         const card = el('details', undefined, 'admin-card');
-        card.open = shouldAutoOpen;
+        card.open = shouldAutoOpen || student.unreadSupport > 0;
         const summary = el('summary');
-        const identity = el('div');
-        identity.append(el('h2', student.name));
+        const identity = el('div', undefined, 'admin-identity-row');
+        identity.append(avatarNode(student.avatarUrl, student.name));
+        const idText = el('div');
+        idText.append(el('h2', student.name));
         const emailP = el('p', student.email, 'admin-email');
         emailP.dir = 'ltr';
-        identity.append(emailP);
+        idText.append(emailP);
+        identity.append(idText);
 
         const totalFiles = student.requests.reduce(
-          (acc, r) => acc + r.files.length + r.additions.reduce((a, add) => a + add.files.length, 0),
+          (acc, r) => acc + r.files.length + r.deliverables.length + r.additions.reduce((a, add) => a + add.files.length, 0),
           0
         );
         const meta = el('div', undefined, 'admin-meta');
+        if (student.hasAccount) meta.append(el('span', t.registered, 'tag info'));
+        if (student.unreadSupport > 0) meta.append(el('span', `${student.unreadSupport} ${t.supportUnreadBadge}`, 'tag danger'));
         meta.append(
           el('span', `${student.requests.length} · ${t.requests}`, 'tag'),
           el('span', `${totalFiles} · ${t.files}`, 'tag')
@@ -473,13 +612,22 @@ export async function renderAdmin(
         card.append(summary);
 
         const cardBody = el('div', undefined, 'admin-card-body');
+
+        // Direct Support Chat panel right on the student card
+        cardBody.append(renderSupportSection(student.id, student.unreadSupport, student.supportCount));
+
+        if (!student.requests.length) {
+          cardBody.append(el('p', t.noRequests, 'admin-date'));
+        }
+
         for (const r of student.requests) {
           const detail = el('details', undefined, 'admin-request');
           detail.open = shouldAutoOpen;
           const rSum = el('summary');
-          const rTitle = el('span', `${t.request} · ${r.code} · ${r.service === 'free' ? t.free : t.paid}`);
-          rSum.append(rTitle);
+          rSum.append(el('span', `${t.request} · ${r.code} · ${r.service === 'free' ? t.free : t.paid}`));
           if (r.isExpired) rSum.append(el('span', t.expiredBadge, 'tag danger'));
+          else if (r.status === 'waiting_merge') rSum.append(el('span', t.waitingMerge, 'tag warning'));
+          else if (r.status === 'completed') rSum.append(el('span', t.completed, 'tag success'));
           detail.append(rSum);
 
           const rBody = el('div', undefined, 'admin-request-body');
@@ -496,6 +644,7 @@ export async function renderAdmin(
           const statusSelect = el('select');
           for (const [val, label] of [
             ['in_progress', t.inProgress],
+            ['waiting_merge', t.waitingMerge],
             ['completed', t.completed],
             ['cancelled', t.cancelled]
           ] as const) {
@@ -551,7 +700,10 @@ export async function renderAdmin(
           actionsRow.append(deleteBtn);
           rBody.append(actionsRow);
 
-          if (r.files.length) rBody.append(renderFileList(r.files));
+          if (r.files.length) {
+            rBody.append(el('h3', t.submittedFiles));
+            rBody.append(renderFileList(r.files));
+          }
           if (r.text) {
             rBody.append(el('h3', t.text), el('p', r.text, 'admin-text'));
           }
@@ -559,38 +711,72 @@ export async function renderAdmin(
           r.additions.forEach((a, idx) => {
             const section = el('section', undefined, 'admin-addition');
             const addHead = el('div', undefined, 'admin-meta');
-            addHead.append(
-              el('h3', `${t.additions} · ${idx + 1}`),
-              mailBadge(a.notificationState, a.notificationError)
-            );
+            addHead.append(el('h3', `الإضافة · ${idx + 1}`), mailBadge(a.notificationState, a.notificationError));
             section.append(addHead);
             section.append(
-              el(
-                'p',
-                `${t.createdAt}: ${formatDateTime(a.createdAt, lang)} · ${t.waitUntil}: ${formatDateTime(a.waitUntil, lang)}`,
-                'admin-date'
-              )
+              el('p', `${t.createdAt}: ${formatDateTime(a.createdAt, lang)} · ${t.waitUntil}: ${formatDateTime(a.waitUntil, lang)}`, 'admin-date')
             );
             if (a.files.length) section.append(renderFileList(a.files));
             if (a.text) section.append(el('p', a.text, 'admin-text'));
-            if (data.mailConfigured !== false && (a.notificationState === 'failed' || a.notificationState === 'pending' || a.notificationState === 'skipped')) {
-              const retryAdd = el('button', t.retryMail, 'text-button');
-              retryAdd.type = 'button';
-              retryAdd.addEventListener('click', async () => {
-                retryAdd.disabled = true;
-                try {
-                  await retryNotification(token, 'addition', a.id);
-                  await loadData();
-                } catch (err) {
-                  showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
-                } finally {
-                  retryAdd.disabled = false;
-                }
-              });
-              section.append(retryAdd);
-            }
             rBody.append(section);
           });
+
+          // Delivered files & Upload deliverable form
+          const deliverPanel = el('section', undefined, 'deliverables-box');
+          deliverPanel.append(el('h3', t.deliverSectionTitle));
+          if (r.deliverables.length) {
+            deliverPanel.append(el('small', t.deliveredFiles, 'admin-date'));
+            deliverPanel.append(renderFileList(r.deliverables, true));
+          }
+          if (r.deliveryNote) {
+            deliverPanel.append(el('p', r.deliveryNote, 'admin-text'));
+          }
+
+          const dForm = el('form', undefined, 'deliver-form');
+          const dFiles = el('input');
+          dFiles.type = 'file';
+          dFiles.multiple = true;
+          dFiles.accept = '.pdf,.doc,.docx';
+          const dNote = el('textarea');
+          dNote.rows = 2;
+          dNote.maxLength = 5000;
+          dNote.placeholder = t.deliveryNotePlaceholder;
+          dNote.value = r.deliveryNote || '';
+          const dErr = el('p', '', 'error');
+          const dBtn = el('button', t.deliverFilesBtn, 'primary');
+          dBtn.type = 'submit';
+          dForm.append(dFiles, dNote, dErr, dBtn);
+
+          dForm.addEventListener('submit', async e => {
+            e.preventDefault();
+            dErr.textContent = '';
+            const files = Array.from(dFiles.files || []);
+            const note = dNote.value.trim();
+            if (!files.length && !note) {
+              dErr.textContent = getApiErrorMessage('content_required', lang);
+              return;
+            }
+            const fErr = validateSelectedFiles(files, lang);
+            if (fErr) {
+              dErr.textContent = fErr;
+              return;
+            }
+            dBtn.disabled = true;
+            dBtn.textContent = t.delivering;
+            try {
+              await uploadDeliverableFlow(token, r.id, note, files);
+              showBanner(t.deliveredOk, 'info');
+              await loadData();
+            } catch (err) {
+              dErr.textContent = getApiErrorMessage((err as { code?: string })?.code || 'upload_failed', lang);
+            } finally {
+              dBtn.disabled = false;
+              dBtn.textContent = t.deliverFilesBtn;
+            }
+          });
+
+          deliverPanel.append(dForm);
+          rBody.append(deliverPanel);
 
           detail.append(rBody);
           cardBody.append(detail);
@@ -605,8 +791,8 @@ export async function renderAdmin(
       clearBanner();
       cards.replaceChildren(el('p', t.loading, 'admin-empty'));
       try {
-        lastData = await fetchAdminStudents(token, searchInput.value, filterSelect.value);
-        renderData(lastData);
+        const res = await fetchAdminStudents(token, searchInput.value, filterSelect.value);
+        renderData(res);
       } catch (err) {
         const code = (err as { code?: string })?.code || 'service_error';
         if (code === 'unauthorized' || code === 'forbidden') {

@@ -2,12 +2,14 @@ import { STORAGE_BUCKET, supabase } from './supabase';
 
 export type Language = 'ar' | 'en';
 export type ServiceType = 'free' | 'paid';
-export type RequestStatus = 'in_progress' | 'completed' | 'cancelled';
+export type RequestStatus = 'in_progress' | 'waiting_merge' | 'completed' | 'cancelled';
 
 export const ALLOWED_EXTENSIONS = ['pdf', 'doc', 'docx'] as const;
+export const ALLOWED_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const;
 export const MAX_FILES = 10;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file
 export const MAX_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB total
+export const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB max avatar
 export const MAX_TEXT_LENGTH = 50_000;
 
 export interface SignedUploadItem {
@@ -37,27 +39,77 @@ export interface TrackLookupResult {
   expiresAt?: string;
   additionsCount?: number;
   filesCount?: number;
+  deliverablesCount?: number;
   activeWaitUntil?: string | null;
 }
 
-export interface AdminFileDTO {
+export interface FileDTO {
   id: string;
   name: string;
+  role?: 'submission' | 'addition' | 'deliverable';
   contentType: string;
   size: number;
   createdAt: string;
   expiresAt: string;
 }
 
-export interface AdminAdditionDTO {
+export type AdminFileDTO = FileDTO;
+
+export interface AdditionDTO {
   id: string;
   text: string;
   createdAt: string;
   waitUntil: string;
+  files: FileDTO[];
+}
+
+export interface AccountProfileDTO {
+  id: string;
+  userId: string;
+  firstName: string;
+  lastName: string;
+  name: string;
+  email: string;
+  avatarUrl: string | null;
+  termsAccepted: boolean;
+  createdAt: string;
+}
+
+export interface AccountRequestDTO {
+  id: string;
+  code: string;
+  service: ServiceType;
+  status: RequestStatus;
+  text: string;
+  deliveryNote: string;
+  deliveredAt: string | null;
+  createdAt: string;
+  expiresAt: string;
+  activeWaitUntil: string | null;
+  files: FileDTO[];
+  additions: AdditionDTO[];
+  deliverables: FileDTO[];
+}
+
+export interface AccountMeResponse {
+  profile: AccountProfileDTO;
+  requests: AccountRequestDTO[];
+  unreadSupportCount: number;
+}
+
+export interface SupportMessageDTO {
+  id: string;
+  senderRole: 'student' | 'admin';
+  body: string;
+  readByStudent: boolean;
+  readByAdmin: boolean;
+  createdAt: string;
+}
+
+export interface AdminAdditionDTO extends AdditionDTO {
   expiresAt: string;
   notificationState: string;
   notificationError: string | null;
-  files: AdminFileDTO[];
 }
 
 export interface AdminRequestDTO {
@@ -66,6 +118,8 @@ export interface AdminRequestDTO {
   service: ServiceType;
   status: RequestStatus;
   text: string;
+  deliveryNote: string;
+  deliveredAt: string | null;
   createdAt: string;
   expiresAt: string;
   isExpired: boolean;
@@ -73,17 +127,26 @@ export interface AdminRequestDTO {
   notificationError: string | null;
   notificationAttempts: number;
   clientLanguage: Language;
-  files: AdminFileDTO[];
+  files: FileDTO[];
   additions: AdminAdditionDTO[];
+  deliverables: FileDTO[];
 }
 
 export interface AdminStudentDTO {
   id: string;
+  userId: string | null;
+  hasAccount: boolean;
   firstName: string;
   lastName: string;
   name: string;
   email: string;
+  avatarUrl: string | null;
+  termsAccepted: boolean;
+  createdAt: string;
   expiresAt: string;
+  unreadSupport: number;
+  supportCount: number;
+  lastMessageAt: string | null;
   requests: AdminRequestDTO[];
 }
 
@@ -92,6 +155,7 @@ export interface AdminStatsDTO {
   requests: number;
   files: number;
   additions: number;
+  unreadSupport: number;
   overdueExpired: number;
 }
 
@@ -137,6 +201,29 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('read_failed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function validateAvatarFile(file: File, lang: Language): string | null {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!ALLOWED_IMAGE_EXTENSIONS.includes(ext as (typeof ALLOWED_IMAGE_EXTENSIONS)[number])) {
+    return getApiErrorMessage('unsupported_avatar_type', lang);
+  }
+  if (file.size <= 0) return getApiErrorMessage('invalid_avatar', lang);
+  if (file.size > MAX_AVATAR_BYTES) return getApiErrorMessage('avatar_too_large', lang);
+  return null;
+}
+
 export function validateSelectedFiles(files: File[], lang: Language): string | null {
   if (files.length > MAX_FILES) {
     return getApiErrorMessage('too_many_files', lang);
@@ -170,6 +257,10 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
       'الخدمة غير متاحة للاستقبال حالياً. يرجى المحاولة لاحقاً أو مراسلتنا عبر support@wi9ayah.pro.',
       'The service is currently unavailable for submissions. Please try again later or email support@wi9ayah.pro.'
     ],
+    service_coming_soon: [
+      'الخدمات المتقدمة المدفوعة ستتوفر قريباً. المتاح حالياً هو التنسيق المجاني للطلبة فقط.',
+      'Paid advanced services are coming soon. Only free student formatting is available right now.'
+    ],
     rate_limited: [
       'تم تجاوز الحد المسموح من المحاولات حالياً. يرجى الانتظار قليلاً ثم إعادة المحاولة.',
       'Too many attempts right now. Please wait a moment and try again.'
@@ -177,6 +268,22 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
     unsupported_file_type: [
       `نوع الملف غير مدعوم${suffix}. الصيغ المقبولة فقط: PDF وDOC وDOCX.`,
       `Unsupported file format${suffix}. Only PDF, DOC, and DOCX files are accepted.`
+    ],
+    unsupported_avatar_type: [
+      'صيغة الصورة غير مدعومة. استخدم PNG أو JPG أو WebP.',
+      'Unsupported image format. Please use PNG, JPG, or WebP.'
+    ],
+    invalid_avatar: [
+      'الصورة المختارة غير صالحة أو تالفة.',
+      'The selected image is invalid or corrupted.'
+    ],
+    avatar_too_large: [
+      'حجم الصورة يتجاوز الحد الأقصى (2 ميجابايت).',
+      'Image size exceeds the 2 MB limit.'
+    ],
+    avatar_upload_failed: [
+      'تعذر رفع الصورة الشخصية. حاول مجدداً.',
+      'Could not upload profile picture. Please try again.'
     ],
     invalid_file_size: [
       `الملف فارغ أو غير صالح${suffix}.`,
@@ -209,6 +316,24 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
     missing_name: ['يرجى إدخال الاسم واللقب.', 'Please enter your first and last name.'],
     invalid_name: ['الاسم المدخل غير صالح أو طويل جداً.', 'The entered name is invalid or too long.'],
     invalid_email: ['يرجى إدخال بريد إلكتروني صحيح.', 'Please enter a valid email address.'],
+    email_exists: [
+      'هذا البريد مسجّل بالفعل. يمكنك تسجيل الدخول مباشرة.',
+      'This email is already registered. Please sign in.'
+    ],
+    weak_password: [
+      'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.',
+      'Password must be at least 8 characters long.'
+    ],
+    terms_required: [
+      'يجب الموافقة على الشروط وسياسة حذف ملفات الطلبات خلال 48 ساعة.',
+      'You must agree to the terms and 48-hour file deletion policy.'
+    ],
+    signup_failed: [
+      'تعذر إنشاء الحساب حالياً. حاول مجدداً.',
+      'Could not create the account right now. Please try again.'
+    ],
+    message_required: ['يرجى كتابة نص الرسالة.', 'Please enter a message.'],
+    message_too_long: ['الرسالة أطول من الحد المسموح (5,000 حرف).', 'Message exceeds the 5,000-character limit.'],
     content_required: ['يرجى إرفاق ملف أو لصق نص للمتابعة.', 'Please attach a file or paste text to continue.'],
     consent_required: ['يجب الموافقة على سياسة حذف البيانات خلال 48 ساعة.', 'You must accept the 48-hour deletion policy.'],
     text_too_long: ['النص الملصق يتجاوز الحد المسموح به (50,000 حرف).', 'Pasted text exceeds the 50,000-character limit.'],
@@ -226,28 +351,28 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
       'The submitted payload is larger than allowed.'
     ],
     unauthorized: [
-      'انتهت الجلسة أو بيانات الدخول غير صحيحة.',
-      'Session expired or sign-in credentials are invalid.'
+      'يجب تسجيل الدخول أولاً أو أن الجلسة انتهت.',
+      'Please sign in first or your session has expired.'
     ],
     forbidden: [
-      'هذا الحساب غير مخوّل للوصول إلى لوحة الإدارة.',
-      'This account is not authorized to access the admin dashboard.'
+      'هذا الحساب غير مخوّل لتنفيذ هذا الإجراء.',
+      'This account is not authorized for this action.'
     ],
     mail_not_configured: [
       'خدمة إرسال البريد غير مهيأة بعد على الخادم.',
       'Email delivery service is not configured on the server yet.'
     ],
     save_failed: [
-      'تعذر حفظ الطلب حالياً. يرجى المحاولة مرة أخرى.',
-      'Could not save the request right now. Please try again.'
+      'تعذر حفظ البيانات حالياً. يرجى المحاولة مرة أخرى.',
+      'Could not save data right now. Please try again.'
     ]
   };
 
   const entry = messages[code];
   if (entry) return ar ? entry[0] : entry[1];
   return ar
-    ? 'حدث خطأ أثناء الإرسال. يرجى المحاولة مجدداً أو التواصل عبر support@wi9ayah.pro.'
-    : 'An error occurred while sending. Please try again or contact support@wi9ayah.pro.';
+    ? 'حدث خطأ أثناء العملية. يرجى المحاولة مجدداً أو التواصل عبر support@wi9ayah.pro.'
+    : 'An error occurred. Please try again or contact support@wi9ayah.pro.';
 }
 
 async function postJson<T>(url: string, body: Record<string, unknown>, extraHeaders?: Record<string, string>): Promise<T> {
@@ -283,174 +408,7 @@ async function postJson<T>(url: string, body: Record<string, unknown>, extraHead
   return data as T;
 }
 
-async function uploadSignedFiles(uploads: SignedUploadItem[], files: File[]): Promise<void> {
-  if (uploads.length !== files.length) {
-    throw new ApiError('upload_failed', 500);
-  }
-
-  for (let i = 0; i < uploads.length; i++) {
-    const upload = uploads[i];
-    const file = files[i];
-
-    if (supabase && upload.token) {
-      const { error } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .uploadToSignedUrl(upload.path, upload.token, file, {
-          contentType: upload.contentType
-        });
-      if (!error) continue;
-    }
-
-    // Direct signed URL fallback if Supabase client isn't initialized or SDK call failed.
-    let res: Response;
-    try {
-      res = await fetch(upload.signedUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': upload.contentType,
-          'x-upsert': 'false'
-        },
-        body: file
-      });
-    } catch {
-      throw new ApiError('network_error', 0, file.name);
-    }
-    if (!res.ok) {
-      throw new ApiError('upload_failed', res.status, file.name);
-    }
-  }
-}
-
-export async function submitRequestFlow(
-  payload: {
-    first: string;
-    last: string;
-    email: string;
-    text: string;
-    service: ServiceType;
-    consent: boolean;
-    lang: Language;
-    website: string;
-    files: File[];
-  },
-  onPhase?: (phaseIndex: 0 | 1 | 2) => void
-): Promise<SubmitResult> {
-  onPhase?.(0);
-
-  const prep = await postJson<{
-    requestId?: string;
-    code: string;
-    expiresAt: string;
-    uploadToken?: string;
-    uploadRequired: boolean;
-    notification?: SubmitResult['notification'];
-    uploads?: SignedUploadItem[];
-    filesCount?: number;
-  }>('/api/requests', {
-    action: 'prepare',
-    first: payload.first,
-    last: payload.last,
-    email: payload.email,
-    text: payload.text,
-    service: payload.service,
-    consent: payload.consent,
-    lang: payload.lang,
-    website: payload.website,
-    files: payload.files.map(f => ({
-      name: f.name,
-      size: f.size,
-      type: f.type
-    }))
-  });
-
-  if (!prep.uploadRequired || !prep.uploads?.length || !prep.requestId || !prep.uploadToken) {
-    onPhase?.(2);
-    return {
-      code: prep.code,
-      expiresAt: prep.expiresAt,
-      notification: prep.notification || 'pending',
-      filesCount: prep.filesCount || 0
-    };
-  }
-
-  onPhase?.(1);
-  await uploadSignedFiles(prep.uploads, payload.files);
-
-  onPhase?.(2);
-  const done = await postJson<SubmitResult>('/api/requests', {
-    action: 'complete',
-    requestId: prep.requestId,
-    uploadToken: prep.uploadToken
-  });
-
-  return done;
-}
-
-export async function lookupRequest(code: string): Promise<TrackLookupResult> {
-  return postJson<TrackLookupResult>('/api/track', {
-    action: 'lookup',
-    code
-  });
-}
-
-export async function submitAdditionFlow(
-  payload: {
-    code: string;
-    text: string;
-    website: string;
-    files: File[];
-  },
-  onPhase?: (phaseIndex: 0 | 1 | 2) => void
-): Promise<SubmitResult> {
-  onPhase?.(0);
-
-  const prep = await postJson<{
-    code: string;
-    additionId: string;
-    waitUntil: string;
-    expiresAt: string;
-    uploadToken?: string;
-    uploadRequired: boolean;
-    notification?: SubmitResult['notification'];
-    uploads?: SignedUploadItem[];
-    filesCount?: number;
-  }>('/api/track', {
-    action: 'prepare_addition',
-    code: payload.code,
-    text: payload.text,
-    website: payload.website,
-    files: payload.files.map(f => ({
-      name: f.name,
-      size: f.size,
-      type: f.type
-    }))
-  });
-
-  if (!prep.uploadRequired || !prep.uploads?.length || !prep.uploadToken) {
-    onPhase?.(2);
-    return {
-      code: prep.code,
-      expiresAt: prep.expiresAt,
-      waitUntil: prep.waitUntil,
-      notification: prep.notification || 'pending',
-      filesCount: prep.filesCount || 0
-    };
-  }
-
-  onPhase?.(1);
-  await uploadSignedFiles(prep.uploads, payload.files);
-
-  onPhase?.(2);
-  const done = await postJson<SubmitResult>('/api/track', {
-    action: 'complete_addition',
-    additionId: prep.additionId,
-    uploadToken: prep.uploadToken
-  });
-
-  return done;
-}
-
-async function adminFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
+async function authFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -475,14 +433,261 @@ async function adminFetch<T>(url: string, accessToken: string, init?: RequestIni
   if (!response.ok) {
     throw new ApiError(
       typeof data.error === 'string' ? data.error : response.status === 401 ? 'unauthorized' : 'service_error',
-      response.status
+      response.status,
+      typeof data.file === 'string' ? data.file : undefined
     );
   }
   return data as T;
 }
 
+async function uploadSignedFiles(uploads: SignedUploadItem[], files: File[]): Promise<void> {
+  if (uploads.length !== files.length) {
+    throw new ApiError('upload_failed', 500);
+  }
+
+  for (let i = 0; i < uploads.length; i++) {
+    const upload = uploads[i];
+    const file = files[i];
+
+    if (supabase && upload.token) {
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .uploadToSignedUrl(upload.path, upload.token, file, {
+          contentType: upload.contentType
+        });
+      if (!error) continue;
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(upload.signedUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': upload.contentType,
+          'x-upsert': 'false'
+        },
+        body: file
+      });
+    } catch {
+      throw new ApiError('network_error', 0, file.name);
+    }
+    if (!res.ok) {
+      throw new ApiError('upload_failed', res.status, file.name);
+    }
+  }
+}
+
+// --- Student Account API ---
+export async function signupAccount(payload: {
+  first: string;
+  last: string;
+  email: string;
+  password: string;
+  terms: boolean;
+  avatarFile?: File | null;
+}) {
+  const avatar = payload.avatarFile
+    ? { name: payload.avatarFile.name, content: await fileToBase64(payload.avatarFile) }
+    : null;
+
+  return postJson<{ ok: boolean; email: string }>('/api/account', {
+    action: 'signup',
+    first: payload.first,
+    last: payload.last,
+    email: payload.email,
+    password: payload.password,
+    terms: payload.terms,
+    avatar
+  });
+}
+
+export function fetchAccountMe(token: string) {
+  return authFetch<AccountMeResponse>('/api/account?action=me', token);
+}
+
+export async function updateAccountProfile(
+  token: string,
+  payload: { first: string; last: string; avatarFile?: File | null; removeAvatar?: boolean }
+) {
+  const avatar = payload.avatarFile
+    ? { name: payload.avatarFile.name, content: await fileToBase64(payload.avatarFile) }
+    : null;
+  return authFetch<{ profile: AccountProfileDTO }>('/api/account', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'update_profile',
+      first: payload.first,
+      last: payload.last,
+      avatar,
+      removeAvatar: payload.removeAvatar === true
+    })
+  });
+}
+
+export function fetchAccountMessages(token: string) {
+  return authFetch<{ messages: SupportMessageDTO[] }>('/api/account?action=messages', token);
+}
+
+export function sendAccountMessage(token: string, body: string) {
+  return authFetch<{ message: SupportMessageDTO }>('/api/account', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'send_message', body })
+  });
+}
+
+export function fetchAccountFileUrl(token: string, fileId: string, mode: 'download' | 'view' = 'download') {
+  const qs = mode === 'view' ? '&mode=view' : '';
+  return authFetch<{ url: string; name: string; contentType: string; size: number; expiresIn: number }>(
+    `/api/account?action=file&id=${encodeURIComponent(fileId)}${qs}`,
+    token
+  );
+}
+
+// --- Request Submission & Additions (Auth required) ---
+export async function submitRequestFlow(
+  accessToken: string,
+  payload: {
+    text: string;
+    consent: boolean;
+    lang: Language;
+    website: string;
+    files: File[];
+  },
+  onPhase?: (phaseIndex: 0 | 1 | 2) => void
+): Promise<SubmitResult> {
+  onPhase?.(0);
+  const headers = { Authorization: `Bearer ${accessToken}` };
+
+  const prep = await postJson<{
+    requestId?: string;
+    code: string;
+    expiresAt: string;
+    uploadToken?: string;
+    uploadRequired: boolean;
+    notification?: SubmitResult['notification'];
+    uploads?: SignedUploadItem[];
+    filesCount?: number;
+  }>(
+    '/api/requests',
+    {
+      action: 'prepare',
+      text: payload.text,
+      service: 'free',
+      consent: payload.consent,
+      lang: payload.lang,
+      website: payload.website,
+      files: payload.files.map(f => ({
+        name: f.name,
+        size: f.size,
+        type: f.type
+      }))
+    },
+    headers
+  );
+
+  if (!prep.uploadRequired || !prep.uploads?.length || !prep.requestId || !prep.uploadToken) {
+    onPhase?.(2);
+    return {
+      code: prep.code,
+      expiresAt: prep.expiresAt,
+      notification: prep.notification || 'skipped',
+      filesCount: prep.filesCount || 0
+    };
+  }
+
+  onPhase?.(1);
+  await uploadSignedFiles(prep.uploads, payload.files);
+
+  onPhase?.(2);
+  return postJson<SubmitResult>(
+    '/api/requests',
+    {
+      action: 'complete',
+      requestId: prep.requestId,
+      uploadToken: prep.uploadToken
+    },
+    headers
+  );
+}
+
+export function lookupRequest(code: string) {
+  return postJson<TrackLookupResult>('/api/track', {
+    action: 'lookup',
+    code
+  });
+}
+
+export async function submitAdditionFlow(
+  accessToken: string,
+  payload: {
+    code: string;
+    text: string;
+    website: string;
+    files: File[];
+  },
+  onPhase?: (phaseIndex: 0 | 1 | 2) => void
+): Promise<SubmitResult> {
+  onPhase?.(0);
+  const headers = { Authorization: `Bearer ${accessToken}` };
+
+  const prep = await postJson<{
+    code: string;
+    additionId: string;
+    waitUntil: string;
+    expiresAt: string;
+    uploadToken?: string;
+    uploadRequired: boolean;
+    notification?: SubmitResult['notification'];
+    uploads?: SignedUploadItem[];
+    filesCount?: number;
+  }>(
+    '/api/track',
+    {
+      action: 'prepare_addition',
+      code: payload.code,
+      text: payload.text,
+      website: payload.website,
+      files: payload.files.map(f => ({
+        name: f.name,
+        size: f.size,
+        type: f.type
+      }))
+    },
+    headers
+  );
+
+  if (!prep.uploadRequired || !prep.uploads?.length || !prep.uploadToken) {
+    onPhase?.(2);
+    return {
+      code: prep.code,
+      expiresAt: prep.expiresAt,
+      waitUntil: prep.waitUntil,
+      notification: prep.notification || 'skipped',
+      filesCount: prep.filesCount || 0
+    };
+  }
+
+  onPhase?.(1);
+  await uploadSignedFiles(prep.uploads, payload.files);
+
+  onPhase?.(2);
+  return postJson<SubmitResult>(
+    '/api/track',
+    {
+      action: 'complete_addition',
+      additionId: prep.additionId,
+      uploadToken: prep.uploadToken
+    },
+    headers
+  );
+}
+
+// --- Admin API ---
 export function getAdminSession(token: string) {
-  return adminFetch<{ authorized: boolean; email: string; role: string }>('/api/admin?action=session', token);
+  return authFetch<{ authorized: boolean; email: string; role: string; mailConfigured?: boolean }>(
+    '/api/admin?action=session',
+    token
+  );
 }
 
 export function fetchAdminStudents(token: string, query = '', status = 'all') {
@@ -490,33 +695,87 @@ export function fetchAdminStudents(token: string, query = '', status = 'all') {
   if (query.trim()) params.set('q', query.trim());
   if (status && status !== 'all') params.set('status', status);
   const qs = params.toString();
-  return adminFetch<AdminListResponse>(`/api/admin${qs ? `?${qs}` : ''}`, token);
+  return authFetch<AdminListResponse>(`/api/admin${qs ? `?${qs}` : ''}`, token);
 }
 
 export function fetchSignedFileUrl(token: string, fileId: string, mode: 'download' | 'view' = 'download') {
   const qs = mode === 'view' ? '&mode=view' : '';
-  return adminFetch<{ url: string; name: string; contentType: string; size: number; expiresIn: number }>(
+  return authFetch<{ url: string; name: string; contentType: string; size: number; expiresIn: number }>(
     `/api/admin?action=file&id=${encodeURIComponent(fileId)}${qs}`,
     token
   );
 }
 
+export function fetchAdminSupportMessages(token: string, studentId: string) {
+  return authFetch<{ messages: SupportMessageDTO[] }>(
+    `/api/admin?action=messages&studentId=${encodeURIComponent(studentId)}`,
+    token
+  );
+}
+
+export function replyAdminSupport(token: string, studentId: string, body: string) {
+  return authFetch<{ message: SupportMessageDTO }>('/api/admin', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'reply_support', studentId, body })
+  });
+}
+
+export async function uploadDeliverableFlow(
+  token: string,
+  requestId: string,
+  deliveryNote: string,
+  files: File[]
+) {
+  const prep = await authFetch<{
+    ok: boolean;
+    uploadRequired: boolean;
+    requestId?: string;
+    uploadToken?: string;
+    uploads?: SignedUploadItem[];
+    expiresAt: string;
+  }>('/api/admin', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'prepare_deliverable',
+      requestId,
+      deliveryNote,
+      files: files.map(f => ({ name: f.name, size: f.size, type: f.type }))
+    })
+  });
+
+  if (!prep.uploadRequired || !prep.uploads?.length || !prep.uploadToken) {
+    return prep;
+  }
+
+  await uploadSignedFiles(prep.uploads, files);
+
+  return authFetch<{ ok: boolean; filesCount: number; expiresAt: string; deliveredAt: string }>('/api/admin', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'complete_deliverable',
+      requestId,
+      uploadToken: prep.uploadToken,
+      deliveryNote
+    })
+  });
+}
+
 export function updateRequestStatus(token: string, requestId: string, status: RequestStatus) {
-  return adminFetch<{ id: string; status: RequestStatus }>('/api/admin', token, {
+  return authFetch<{ id: string; status: RequestStatus }>('/api/admin', token, {
     method: 'PATCH',
     body: JSON.stringify({ requestId, status })
   });
 }
 
 export function retryNotification(token: string, kind: 'request' | 'addition', id: string) {
-  return adminFetch<{ ok: boolean; notificationState: string; error: string | null }>('/api/admin', token, {
+  return authFetch<{ ok: boolean; notificationState: string; error: string | null }>('/api/admin', token, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'retry_notification', kind, id })
   });
 }
 
 export function deleteRequestRecord(token: string, requestId: string) {
-  return adminFetch<{ ok: boolean; deletedStorageObjects: number; deletedRequests: number }>(
+  return authFetch<{ ok: boolean; deletedStorageObjects: number; deletedRequests: number }>(
     `/api/admin?requestId=${encodeURIComponent(requestId)}`,
     token,
     { method: 'DELETE' }
@@ -524,7 +783,7 @@ export function deleteRequestRecord(token: string, requestId: string) {
 }
 
 export function runAdminCleanup(token: string, dryRun = false) {
-  return adminFetch<CleanupSummary>('/api/admin', token, {
+  return authFetch<CleanupSummary>('/api/admin', token, {
     method: 'POST',
     body: JSON.stringify({ action: 'run_cleanup', dryRun })
   });

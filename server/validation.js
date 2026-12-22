@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import {
+  MAX_AVATAR_BYTES,
   MAX_DIRECT_BASE64_TOTAL_BYTES,
   MAX_FILES_PER_SUBMISSION,
   MAX_FILE_BYTES,
+  MAX_MESSAGE_LENGTH,
   MAX_TEXT_LENGTH,
   MAX_TOTAL_BYTES,
   UPLOAD_TOKEN_TTL_MS
@@ -12,6 +14,13 @@ export const ALLOWED_MIME_TYPES = {
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+};
+
+export const ALLOWED_IMAGE_TYPES = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp'
 };
 
 export const TRACKING_CODE_REGEX = /^WIQ-[A-Z0-9]{6}$/;
@@ -38,7 +47,6 @@ export function sanitizeFilename(rawName) {
     .replace(/\\/g, '/')
     .split('/')
     .pop() || '';
-  // Remove ASCII control characters and dangerous chars, keep Arabic/Unicode letters
   const cleaned = base
     .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
     .trim()
@@ -56,30 +64,81 @@ export function isValidExtension(ext) {
   return Object.prototype.hasOwnProperty.call(ALLOWED_MIME_TYPES, ext);
 }
 
+export function isValidImageExtension(ext) {
+  return Object.prototype.hasOwnProperty.call(ALLOWED_IMAGE_TYPES, ext);
+}
+
 export function verifyFileMagicBytes(ext, bytes) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   if (buf.length < 4) return false;
 
   if (ext === 'pdf') {
-    // Standard PDF header starts with %PDF- (allow up to 1024-byte preamble per PDF spec)
     const head = buf.subarray(0, Math.min(buf.length, 1024));
     return head.includes(Buffer.from('%PDF-', 'ascii'));
   }
 
   if (ext === 'doc') {
-    // OLE2 Compound Binary File signature: D0 CF 11 E0 A1 B1 1A E1
     const ole = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
     return buf.length >= 8 && buf.subarray(0, 8).equals(ole);
   }
 
   if (ext === 'docx') {
-    // ZIP archive signature: PK\x03\x04, PK\x05\x06, or PK\x07\x08
     const b0 = buf[0], b1 = buf[1], b2 = buf[2], b3 = buf[3];
     if (b0 !== 0x50 || b1 !== 0x4b) return false;
     return (b2 === 0x03 && b3 === 0x04) || (b2 === 0x05 && b3 === 0x06) || (b2 === 0x07 && b3 === 0x08);
   }
 
   return false;
+}
+
+export function verifyImageMagicBytes(ext, bytes) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (buf.length < 12) return false;
+
+  if (ext === 'png') {
+    const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    return buf.subarray(0, 8).equals(sig);
+  }
+
+  if (ext === 'jpg' || ext === 'jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+
+  if (ext === 'webp') {
+    return buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+
+  return false;
+}
+
+export function validateAvatarBase64(rawAvatar) {
+  if (!rawAvatar) return { avatar: null };
+  if (typeof rawAvatar !== 'object' || typeof rawAvatar.name !== 'string' || typeof rawAvatar.content !== 'string') {
+    return { error: 'invalid_avatar' };
+  }
+  const name = sanitizeFilename(rawAvatar.name);
+  const ext = getFileExtension(name);
+  if (!name || !isValidImageExtension(ext)) {
+    return { error: 'unsupported_avatar_type' };
+  }
+  const content = rawAvatar.content.replace(/\s+/g, '');
+  if (!content || !/^[A-Za-z0-9+/]+={0,2}$/.test(content)) {
+    return { error: 'invalid_avatar' };
+  }
+  const bytes = Buffer.from(content, 'base64');
+  if (!bytes.length) return { error: 'invalid_avatar' };
+  if (bytes.length > MAX_AVATAR_BYTES) return { error: 'avatar_too_large' };
+  if (!verifyImageMagicBytes(ext, bytes)) return { error: 'invalid_avatar' };
+
+  return {
+    avatar: {
+      name,
+      ext: ext === 'jpeg' ? 'jpg' : ext,
+      bytes,
+      size: bytes.length,
+      contentType: ALLOWED_IMAGE_TYPES[ext]
+    }
+  };
 }
 
 export function sha256Hex(bytes) {
@@ -219,9 +278,66 @@ export function validateBase64Files(rawFiles, hasText) {
   return { files, totalBytes: total };
 }
 
-export function validatePrepareRequest(body) {
+export function validateSignupInput(body) {
   if (!body || typeof body !== 'object') return { error: 'invalid_request' };
-  // Silent honeypot trap for automated spam bots
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+
+  const first = String(body.first ?? '').trim();
+  const last = String(body.last ?? '').trim();
+  const email = String(body.email ?? '').trim();
+  const password = String(body.password ?? '');
+  const terms = body.terms === true;
+
+  if (!first || !last) return { error: 'missing_name' };
+  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+  if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  if (password.length < 8 || password.length > 128) return { error: 'weak_password' };
+  if (!terms) return { error: 'terms_required' };
+
+  const avatarCheck = validateAvatarBase64(body.avatar);
+  if (avatarCheck.error) return { error: avatarCheck.error };
+
+  return {
+    data: {
+      first,
+      last,
+      email,
+      emailNormalized: normalizeEmail(email),
+      password,
+      terms: true,
+      avatar: avatarCheck.avatar
+    }
+  };
+}
+
+export function validateProfileUpdate(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  const first = String(body.first ?? '').trim();
+  const last = String(body.last ?? '').trim();
+  if (!first || !last) return { error: 'missing_name' };
+  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+
+  const removeAvatar = body.removeAvatar === true;
+  const avatarCheck = removeAvatar ? { avatar: null } : validateAvatarBase64(body.avatar);
+  if (avatarCheck.error) return { error: avatarCheck.error };
+
+  return {
+    data: { first, last, removeAvatar, avatar: avatarCheck.avatar }
+  };
+}
+
+export function validateSupportMessage(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  const text = String(body.body ?? body.text ?? '').trim();
+  if (!text) return { error: 'message_required' };
+  if (text.length > MAX_MESSAGE_LENGTH) return { error: 'message_too_long' };
+  return { data: { body: text } };
+}
+
+export function validatePrepareRequest(body, { requireIdentity = true, allowPaid = false } = {}) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
   if (typeof body.website === 'string' && body.website.trim().length > 0) {
     return { error: 'invalid_request' };
   }
@@ -230,13 +346,16 @@ export function validatePrepareRequest(body) {
   const last = String(body.last ?? '').trim();
   const email = String(body.email ?? '').trim();
   const text = String(body.text ?? '').trim();
-  const service = String(body.service ?? '').trim();
+  const service = String(body.service ?? 'free').trim();
   const lang = body.lang === 'en' ? 'en' : 'ar';
 
-  if (!first || !last) return { error: 'missing_name' };
-  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
-  if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  if (requireIdentity) {
+    if (!first || !last) return { error: 'missing_name' };
+    if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+    if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  }
   if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+  if (service === 'paid' && !allowPaid) return { error: 'service_coming_soon' };
   if (!['free', 'paid'].includes(service)) return { error: 'invalid_service' };
   if (body.consent !== true) return { error: 'consent_required' };
 
@@ -248,7 +367,7 @@ export function validatePrepareRequest(body) {
       first,
       last,
       email,
-      emailNormalized: normalizeEmail(email),
+      emailNormalized: email ? normalizeEmail(email) : '',
       text,
       service,
       lang,
@@ -257,7 +376,7 @@ export function validatePrepareRequest(body) {
   };
 }
 
-export function validateDirectRequest(body) {
+export function validateDirectRequest(body, { requireIdentity = true, allowPaid = false } = {}) {
   if (!body || typeof body !== 'object') return { error: 'invalid_request' };
   if (typeof body.website === 'string' && body.website.trim().length > 0) {
     return { error: 'invalid_request' };
@@ -267,13 +386,16 @@ export function validateDirectRequest(body) {
   const last = String(body.last ?? '').trim();
   const email = String(body.email ?? '').trim();
   const text = String(body.text ?? '').trim();
-  const service = String(body.service ?? '').trim();
+  const service = String(body.service ?? 'free').trim();
   const lang = body.lang === 'en' ? 'en' : 'ar';
 
-  if (!first || !last) return { error: 'missing_name' };
-  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
-  if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  if (requireIdentity) {
+    if (!first || !last) return { error: 'missing_name' };
+    if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+    if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) return { error: 'invalid_email' };
+  }
   if (text.length > MAX_TEXT_LENGTH) return { error: 'text_too_long' };
+  if (service === 'paid' && !allowPaid) return { error: 'service_coming_soon' };
   if (!['free', 'paid'].includes(service)) return { error: 'invalid_service' };
   if (body.consent !== true) return { error: 'consent_required' };
 
@@ -285,7 +407,7 @@ export function validateDirectRequest(body) {
       first,
       last,
       email,
-      emailNormalized: normalizeEmail(email),
+      emailNormalized: email ? normalizeEmail(email) : '',
       text,
       service,
       lang,

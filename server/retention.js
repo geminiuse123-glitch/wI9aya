@@ -79,20 +79,29 @@ export async function purgeSingleRequest(db, requestId, bucket = STORAGE_BUCKET)
 
   if (delReqErr) return { ok: false, error: 'db_error' };
 
-  // Remove student row only if no other requests remain for them.
-  const { data: remaining } = await db
-    .from('wi9ayah_requests')
-    .select('id')
-    .eq('student_id', reqRow.student_id)
-    .limit(1);
+  // Remove student row ONLY if it is an anonymous legacy record (user_id is null)
+  // and no other requests remain for them. Registered accounts persist!
+  const { data: stuRow } = await db
+    .from('wi9ayah_students')
+    .select('id, user_id')
+    .eq('id', reqRow.student_id)
+    .maybeSingle();
 
   let deletedStudent = 0;
-  if (!remaining || remaining.length === 0) {
-    const { error: delStuErr } = await db
-      .from('wi9ayah_students')
-      .delete()
-      .eq('id', reqRow.student_id);
-    if (!delStuErr) deletedStudent = 1;
+  if (stuRow && !stuRow.user_id) {
+    const { data: remaining } = await db
+      .from('wi9ayah_requests')
+      .select('id')
+      .eq('student_id', reqRow.student_id)
+      .limit(1);
+
+    if (!remaining || remaining.length === 0) {
+      const { error: delStuErr } = await db
+        .from('wi9ayah_students')
+        .delete()
+        .eq('id', reqRow.student_id);
+      if (!delStuErr) deletedStudent = 1;
+    }
   }
 
   return {
@@ -292,15 +301,16 @@ export async function runRetentionCleanup({
     }
   }
 
-  // 5. Delete orphaned expired students (no remaining requests)
+  // 5. Delete orphaned expired ANONYMOUS students (never delete registered user accounts!)
   const { data: expiredStudents, error: stuErr } = await db
     .from('wi9ayah_students')
-    .select('id')
+    .select('id, user_id')
     .lte('expires_at', nowIso);
 
   if (stuErr) {
     summary.errors.push(`query_students: ${stuErr.message || stuErr.code}`);
   } else if (expiredStudents?.length) {
+    const anonymousExpired = expiredStudents.filter(s => !s.user_id);
     const { data: activeReqs, error: actErr } = await db
       .from('wi9ayah_requests')
       .select('student_id');
@@ -309,7 +319,7 @@ export async function runRetentionCleanup({
       summary.errors.push(`query_active_requests: ${actErr.message || actErr.code}`);
     } else {
       const studentsWithRequests = new Set((activeReqs || []).map(r => r.student_id));
-      const orphanStudentIds = expiredStudents
+      const orphanStudentIds = anonymousExpired
         .map(s => s.id)
         .filter(id => !studentsWithRequests.has(id));
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { requireUser } from './auth.js';
 import {
   ADDITION_WAIT_MS,
   getTrackConfig,
@@ -69,8 +70,14 @@ export function createTrackHandler({
       return handleLookup(config, body, res, nowFn);
     }
 
+    // Additions require authenticated account ownership!
+    const auth = await requireUser(req, config.db);
+    if (!auth.ok) {
+      return respond(res, auth.status, { error: auth.error });
+    }
+
     if (action === 'complete_addition') {
-      return handleCompleteAddition(config, body, res, fetchImpl, nowFn);
+      return handleCompleteAddition(config, auth, body, res, fetchImpl, nowFn);
     }
 
     if (action === 'prepare_addition' || action === 'add') {
@@ -78,15 +85,15 @@ export function createTrackHandler({
         db: config.db,
         req,
         action: 'addition_submit',
-        maxHits: 12,
+        maxHits: 15,
         windowSeconds: 3600,
         salt: config.rateLimitSalt
       });
       if (!rl.allowed) return respond(res, 429, { error: 'rate_limited' });
       if (action === 'prepare_addition') {
-        return handlePrepareAddition(config, body, res, fetchImpl, nowFn);
+        return handlePrepareAddition(config, auth, body, res, fetchImpl, nowFn);
       }
-      return handleDirectAddition(config, body, res, fetchImpl, nowFn);
+      return handleDirectAddition(config, auth, body, res, fetchImpl, nowFn);
     }
 
     return respond(res, 400, { error: 'invalid_action' });
@@ -95,7 +102,6 @@ export function createTrackHandler({
 
 /**
  * Returns strictly non-PII status info for cross-device tracking.
- * Never exposes student name, email, submitted text, or filenames.
  */
 async function handleLookup(config, body, res, nowFn) {
   const code = normalizeTrackingCode(body?.code);
@@ -132,9 +138,12 @@ async function handleLookup(config, body, res, nowFn) {
 
     const { data: files } = await config.db
       .from('wi9ayah_files')
-      .select('id')
+      .select('id, role')
       .eq('request_id', request.id)
       .eq('upload_state', 'ready');
+
+    const allFiles = files || [];
+    const deliverablesCount = allFiles.filter(f => f.role === 'deliverable').length;
 
     return respond(res, 200, {
       found: true,
@@ -144,7 +153,8 @@ async function handleLookup(config, body, res, nowFn) {
       createdAt: request.created_at,
       expiresAt: request.expires_at,
       additionsCount: readyAdditions.length,
-      filesCount: (files || []).length,
+      filesCount: allFiles.filter(f => f.role !== 'deliverable').length,
+      deliverablesCount,
       activeWaitUntil
     });
   } catch {
@@ -152,10 +162,11 @@ async function handleLookup(config, body, res, nowFn) {
   }
 }
 
-async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
+async function handlePrepareAddition(config, auth, body, res, fetchImpl, nowFn) {
   const parsed = validatePrepareAddition(body);
   if (parsed.error) return respond(res, 400, { error: parsed.error });
   const data = parsed.data;
+  const student = auth.student;
 
   try {
     const { data: request, error: reqErr } = await config.db
@@ -169,14 +180,9 @@ async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
     if (!request || request.upload_state !== 'ready' || Date.parse(request.expires_at) <= now.getTime()) {
       return respond(res, 404, { error: 'not_found' });
     }
-
-    const { data: student, error: stuErr } = await config.db
-      .from('wi9ayah_students')
-      .select('id, email, first_name, last_name')
-      .eq('id', request.student_id)
-      .single();
-
-    if (stuErr || !student) return respond(res, 502, { error: 'service_error' });
+    if (request.student_id !== student.id) {
+      return respond(res, 403, { error: 'forbidden' });
+    }
 
     const createdAt = now.toISOString();
     const waitUntil = new Date(now.getTime() + ADDITION_WAIT_MS).toISOString();
@@ -204,6 +210,12 @@ async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
     if (addErr || !addition) return respond(res, 502, { error: 'save_failed' });
 
     if (!hasFiles) {
+      // Transition request into waiting_merge status immediately!
+      await config.db
+        .from('wi9ayah_requests')
+        .update({ status: 'waiting_merge' })
+        .eq('id', request.id);
+
       const emailPayload = buildNotificationEmail({
         kind: 'addition',
         idempotencyKey: addition.id,
@@ -254,6 +266,7 @@ async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
         student_id: student.id,
         request_id: request.id,
         addition_id: addition.id,
+        role: 'addition',
         storage_bucket: STORAGE_BUCKET,
         storage_path: `${request.id}/additions/${addition.id}/${fileId}.${f.ext}`,
         original_name: f.name,
@@ -294,7 +307,7 @@ async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
     }
 
     const uploadToken = signUploadToken(
-      { scope: 'addition_complete', additionId: addition.id, requestId: request.id },
+      { scope: 'addition_complete', additionId: addition.id, requestId: request.id, studentId: student.id },
       config.tokenSecret
     );
 
@@ -312,7 +325,7 @@ async function handlePrepareAddition(config, body, res, fetchImpl, nowFn) {
   }
 }
 
-async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
+async function handleCompleteAddition(config, auth, body, res, fetchImpl, nowFn) {
   const additionId = String(body?.additionId ?? '').trim();
   const uploadToken = String(body?.uploadToken ?? '').trim();
   if (!UUID_REGEX.test(additionId) || !uploadToken) {
@@ -321,7 +334,8 @@ async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
 
   const verifiedToken = verifyUploadToken(uploadToken, config.tokenSecret, {
     scope: 'addition_complete',
-    additionId
+    additionId,
+    studentId: auth.student.id
   });
   if (!verifiedToken) {
     return respond(res, 403, { error: 'invalid_upload_token' });
@@ -335,7 +349,7 @@ async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
       .maybeSingle();
 
     if (addErr) return respond(res, 502, { error: 'service_error' });
-    if (!addition || Date.parse(addition.expires_at) <= nowFn().getTime()) {
+    if (!addition || addition.student_id !== auth.student.id || Date.parse(addition.expires_at) <= nowFn().getTime()) {
       return respond(res, 404, { error: 'not_found' });
     }
 
@@ -356,14 +370,7 @@ async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
       });
     }
 
-    const { data: student, error: stuErr } = await config.db
-      .from('wi9ayah_students')
-      .select('id, email, first_name, last_name')
-      .eq('id', addition.student_id)
-      .single();
-
-    if (stuErr || !student) return respond(res, 502, { error: 'service_error' });
-
+    const student = auth.student;
     const { data: fileRows, error: filesErr } = await config.db
       .from('wi9ayah_files')
       .select('*')
@@ -395,6 +402,11 @@ async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
       .from('wi9ayah_additions')
       .update({ upload_state: 'ready', pending_expires_at: null })
       .eq('id', addition.id);
+
+    await config.db
+      .from('wi9ayah_requests')
+      .update({ status: 'waiting_merge' })
+      .eq('id', request.id);
 
     const emailPayload = buildNotificationEmail({
       kind: 'addition',
@@ -441,10 +453,11 @@ async function handleCompleteAddition(config, body, res, fetchImpl, nowFn) {
   }
 }
 
-async function handleDirectAddition(config, body, res, fetchImpl, nowFn) {
+async function handleDirectAddition(config, auth, body, res, fetchImpl, nowFn) {
   const parsed = validateDirectAddition(body);
   if (parsed.error) return respond(res, 400, { error: parsed.error });
   const data = parsed.data;
+  const student = auth.student;
   const uploadedPaths = [];
   let createdAdditionId = null;
 
@@ -460,14 +473,9 @@ async function handleDirectAddition(config, body, res, fetchImpl, nowFn) {
     if (!request || request.upload_state !== 'ready' || Date.parse(request.expires_at) <= now.getTime()) {
       return respond(res, 404, { error: 'not_found' });
     }
-
-    const { data: student, error: stuErr } = await config.db
-      .from('wi9ayah_students')
-      .select('id, email, first_name, last_name')
-      .eq('id', request.student_id)
-      .single();
-
-    if (stuErr || !student) return respond(res, 502, { error: 'service_error' });
+    if (request.student_id !== student.id) {
+      return respond(res, 403, { error: 'forbidden' });
+    }
 
     const createdAt = now.toISOString();
     const waitUntil = new Date(now.getTime() + ADDITION_WAIT_MS).toISOString();
@@ -513,6 +521,7 @@ async function handleDirectAddition(config, body, res, fetchImpl, nowFn) {
         student_id: student.id,
         request_id: request.id,
         addition_id: addition.id,
+        role: 'addition',
         storage_bucket: STORAGE_BUCKET,
         storage_path: path,
         original_name: file.name,
@@ -538,6 +547,11 @@ async function handleDirectAddition(config, body, res, fetchImpl, nowFn) {
         .update({ upload_state: 'ready', pending_expires_at: null })
         .eq('id', addition.id);
     }
+
+    await config.db
+      .from('wi9ayah_requests')
+      .update({ status: 'waiting_merge' })
+      .eq('id', request.id);
 
     const emailPayload = buildNotificationEmail({
       kind: 'addition',
