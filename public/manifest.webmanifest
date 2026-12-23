@@ -1,0 +1,19 @@
+{
+  "name": "WI9AYAH PRO | وقاية للخدمات الأكاديمية",
+  "short_name": "WI9AYAH",
+  "description": "منصة وقاية للخدمات الأكاديمية وتنسيق المستندات للطلبة والباحثين في مصر.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f5ef",
+  "theme_color": "#17665c",
+  "icons": [
+    {
+      "src": "/wi9ayah-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
