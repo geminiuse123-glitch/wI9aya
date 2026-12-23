@@ -166,12 +166,15 @@ test('formatting preferences, rating, revision, thesis inquiry, and push validat
   assert.equal(fallback.docType, 'other');
   assert.equal(fallback.citationStyle, 'none');
 
-  assert.equal(validateRatingInput({ rating: 0 }).error, 'invalid_rating');
-  assert.equal(validateRatingInput({ rating: 6 }).error, 'invalid_rating');
-  assert.equal(validateRatingInput({ rating: 5, comment: 'ممتاز' }).data.rating, 5);
+  const sampleUuid = '11111111-1111-4111-8111-111111111111';
+  assert.equal(validateRatingInput({ requestId: 'bad', rating: 5 }).error, 'invalid_request_id');
+  assert.equal(validateRatingInput({ requestId: sampleUuid, rating: 0 }).error, 'invalid_rating');
+  assert.equal(validateRatingInput({ requestId: sampleUuid, rating: 6 }).error, 'invalid_rating');
+  assert.equal(validateRatingInput({ requestId: sampleUuid, rating: 5, comment: 'ممتاز' }).data.rating, 5);
 
-  assert.equal(validateRevisionInput({ note: 'x' }).error, 'revision_note_required');
-  assert.equal(validateRevisionInput({ note: 'تعديل رقم الصفحة الأولى' }).data.note, 'تعديل رقم الصفحة الأولى');
+  assert.equal(validateRevisionInput({ requestId: 'bad', note: 'تعديل' }).error, 'invalid_request_id');
+  assert.equal(validateRevisionInput({ requestId: sampleUuid, note: '   ' }).error, 'revision_note_required');
+  assert.equal(validateRevisionInput({ requestId: sampleUuid, note: 'تعديل رقم الصفحة الأولى' }).data.note, 'تعديل رقم الصفحة الأولى');
 
   const badWa = validateThesisInquiry({ first: 'أحمد', last: 'علي', whatsapp: '123', degree: 'master', topic: 'الذكاء الاصطناعي' });
   assert.equal(badWa.error, 'invalid_whatsapp');
@@ -181,11 +184,13 @@ test('formatting preferences, rating, revision, thesis inquiry, and push validat
   assert.equal(okThesis.error, undefined);
   assert.equal(okThesis.data.degree, 'phd');
 
-  const badPush = validatePushSubscription({ endpoint: 'http://insecure.local/push' });
+  const badPush = validatePushSubscription({ subscription: { endpoint: 'http://insecure.local/push' } });
   assert.ok(badPush.error);
   const okPush = validatePushSubscription({
-    endpoint: 'https://fcm.googleapis.com/fcm/send/sample-endpoint-123456',
-    keys: { p256dh: 'B'.repeat(40), auth: 'A'.repeat(16) }
+    subscription: {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/sample-endpoint-123456',
+      keys: { p256dh: 'B'.repeat(40), auth: 'A'.repeat(16) }
+    }
   });
   assert.equal(okPush.error, undefined);
 });

@@ -877,7 +877,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         try {
           const res = await rateRequest(accessToken, r.id, chosen, commentInp.value.trim());
           r.rating = res.rating;
-          r.feedbackComment = res.comment;
+          r.feedbackComment = res.feedbackComment;
           r.ratedAt = res.ratedAt;
           rateMsg.textContent = t.rateSaved;
         } catch (err) {

@@ -509,16 +509,17 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   assert.equal(adminWithThesis.body.notifications.some(n => n.kind === 'thesis_inquiry' && n.trackingCode === ths.body.code), true);
   assert.equal(adminWithThesis.body.notifications.some(n => n.kind === 'revision_requested' && n.trackingCode === prep.body.code), true);
 
+  const thesisId = adminWithThesis.body.thesisInquiries[0].id;
   const thsUpd = await invoke(admin, {
     headers: { authorization: 'Bearer admin-jwt' },
-    body: { action: 'update_thesis_status', thesisId: ths.body.id, status: 'contacted' }
+    body: { action: 'update_thesis_status', thesisId, status: 'contacted' }
   });
   assert.equal(thsUpd.status, 200);
   assert.equal(thsUpd.body.status, 'contacted');
 
   const thsDel = await invoke(admin, {
     headers: { authorization: 'Bearer admin-jwt' },
-    body: { action: 'delete_thesis', thesisId: ths.body.id }
+    body: { action: 'delete_thesis', thesisId }
   });
   assert.equal(thsDel.status, 200);
   assert.equal(db.tables.wi9ayah_thesis_inquiries.length, 0);

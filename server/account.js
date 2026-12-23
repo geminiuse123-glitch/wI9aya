@@ -607,8 +607,8 @@ async function handleRequestRevision(config, auth, body, res, nowFn) {
     return respond(res, 404, { error: 'not_found' });
   }
   if (reqRow.student_id !== auth.student.id) return respond(res, 403, { error: 'forbidden' });
-  if (reqRow.status !== 'completed') return respond(res, 400, { error: 'not_delivered' });
   if ((reqRow.revision_count || 0) >= 1) return respond(res, 409, { error: 'revision_limit_reached' });
+  if (reqRow.status !== 'completed') return respond(res, 400, { error: 'not_delivered' });
 
   const nowIso = nowFn().toISOString();
   const { data: updated, error } = await config.db

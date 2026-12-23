@@ -1,4 +1,4 @@
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 
 /**
  * Returns Web Push configuration if VAPID keys are configured in environment.

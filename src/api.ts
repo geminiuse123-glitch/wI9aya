@@ -740,7 +740,7 @@ export function fetchAccountFileUrl(token: string, fileId: string, mode: 'downlo
 }
 
 export function rateRequest(token: string, requestId: string, rating: number, comment: string) {
-  return authFetch<{ ok: boolean; rating: number; comment: string; ratedAt: string }>('/api/account', token, {
+  return authFetch<{ ok: boolean; rating: number; feedbackComment: string; ratedAt: string }>('/api/account', token, {
     method: 'POST',
     body: JSON.stringify({ action: 'rate_request', requestId, rating, comment })
   });
@@ -795,7 +795,7 @@ export function submitThesisInquiry(
   accessToken?: string | null
 ) {
   const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined;
-  return postJson<{ ok: boolean; code: string; id: string; createdAt: string }>(
+  return postJson<{ ok: boolean; code: string; degree: ThesisDegree; createdAt: string }>(
     '/api/thesis',
     payload,
     headers

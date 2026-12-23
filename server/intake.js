@@ -21,16 +21,30 @@ import {
   verifyUploadToken
 } from './validation.js';
 
+function isMissingColumnError(error) {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '');
+  return code === '42703' || code === 'PGRST204' || /column .* does not exist|Could not find the .* column/i.test(msg);
+}
+
 async function insertRequestWithUniqueCode(db, rowBase) {
-  for (let attempt = 0; attempt < 5; attempt++) {
+  let payload = { ...rowBase };
+  let strippedPrefs = false;
+  for (let attempt = 0; attempt < 6; attempt++) {
     const code = generateTrackingCode();
     const { data, error } = await db
       .from('wi9ayah_requests')
-      .insert({ ...rowBase, tracking_code: code })
+      .insert({ ...payload, tracking_code: code })
       .select('*')
       .single();
 
     if (!error) return { request: data };
+    if (!strippedPrefs && isMissingColumnError(error)) {
+      strippedPrefs = true;
+      const { doc_type, citation_style, font_choice, line_spacing, formatting_notes, ...legacy } = payload;
+      payload = legacy;
+      continue;
+    }
     if (error.code !== '23505') return { error };
   }
   return { error: new Error('tracking_code_collision') };
