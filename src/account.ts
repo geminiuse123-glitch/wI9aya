@@ -113,6 +113,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         avatarLabel: 'ارفع صورة يظهر فيها الوجه',
         avatarRequiredBadge: 'خطوة أساسية قبل إنشاء الحساب',
         avatarHint: 'اختر صورة واضحة يظهر فيها وجهك · PNG أو JPG أو WebP · حتى 2 ميجابايت',
+        avatarPickBtn: 'اختيار صورة من جهازك',
         avatarChange: 'تغيير الصورة',
         nextStep: 'التالي',
         prevStep: 'السابق',
@@ -176,6 +177,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         avatarLabel: 'Upload a photo showing your face',
         avatarRequiredBadge: 'Required step before creating your account',
         avatarHint: 'Choose a clear photo where your face is visible · PNG, JPG or WebP · Up to 2 MB',
+        avatarPickBtn: 'Choose photo from device',
         avatarChange: 'Change photo',
         nextStep: 'Next',
         prevStep: 'Previous',
@@ -388,13 +390,16 @@ export async function renderAccount(opts: AccountViewOptions) {
               })()
             : avatarNode(null, '?', 'avatar-xl');
 
-          const uploadLabel = el('label', undefined, 'upload avatar-upload-box');
-          uploadLabel.append(el('strong', pickedAvatar ? t.avatarChange : t.avatarLabel));
-          uploadLabel.append(el('small', t.avatarHint));
+          const uploadLabel = el('label', undefined, 'upload-trigger secondary');
+          const uploadText = el('span', pickedAvatar ? t.avatarChange : t.avatarPickBtn);
           const avatarInput = el('input');
           avatarInput.type = 'file';
+          avatarInput.className = 'sr-only';
           avatarInput.accept = 'image/png,image/jpeg,image/webp';
-          uploadLabel.append(avatarInput);
+          uploadLabel.append(uploadText, avatarInput);
+
+          const pickedName = el('small', pickedAvatar ? pickedAvatar.name : '', 'avatar-picked-name');
+          if (!pickedAvatar) pickedName.classList.add('hidden');
 
           avatarInput.addEventListener('change', () => {
             const f = avatarInput.files?.[0] || null;
@@ -414,10 +419,12 @@ export async function renderAccount(opts: AccountViewOptions) {
             img.alt = '';
             previewNode.replaceWith(img);
             previewNode = img;
-            uploadLabel.querySelector('strong')!.textContent = t.avatarChange;
+            uploadText.textContent = t.avatarChange;
+            pickedName.textContent = f.name;
+            pickedName.classList.remove('hidden');
           });
 
-          const nextBtn = el('button', t.nextStep, 'primary');
+          const nextBtn = el('button', t.nextStep, 'primary full-btn');
           nextBtn.type = 'button';
           nextBtn.addEventListener('click', () => {
             if (!pickedAvatar) {
@@ -428,7 +435,7 @@ export async function renderAccount(opts: AccountViewOptions) {
             drawSignupStep();
           });
 
-          stepBox.append(previewNode, uploadLabel);
+          stepBox.append(previewNode, uploadLabel, pickedName);
           form.append(stepBox, errorEl, nextBtn);
           return;
         }
