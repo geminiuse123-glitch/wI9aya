@@ -4,18 +4,40 @@ import {
   fetchAccountMe,
   fetchAccountMessages,
   formatBytes,
+  formatCountdown,
   getApiErrorMessage,
+  getCitationLabel,
+  getDocTypeLabel,
+  getFontLabel,
+  getPushPublicKey,
+  getSpacingLabel,
+  isImageFile,
+  rateRequest,
+  removePushSubscription,
+  requestRevision,
+  savePushSubscription,
   sendAccountMessage,
   signupAccount,
   updateAccountProfile,
   validateAvatarFile,
   type AccountMeResponse,
+  type AccountRequestDTO,
   type FileDTO,
   type Language,
   type RequestStatus,
   type SupportMessageDTO
 } from './api';
 import { supabase } from './supabase';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const buffer = new ArrayBuffer(raw.length);
+  const out = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -80,15 +102,21 @@ export interface AccountViewOptions {
   onGoHome: () => void;
   onOpenNewRequest: () => void;
   onOpenAddition: (trackingCode: string) => void;
+  onOpenThesis?: () => void;
   onAuthChanged: () => void;
 }
 
 let activePollTimer: number | undefined;
+let countdownTimer: number | undefined;
 
 export function clearAccountPolling() {
   if (activePollTimer !== undefined) {
     window.clearInterval(activePollTimer);
     activePollTimer = undefined;
+  }
+  if (countdownTimer !== undefined) {
+    window.clearInterval(countdownTimer);
+    countdownTimer = undefined;
   }
 }
 
@@ -128,8 +156,30 @@ export async function renderAccount(opts: AccountViewOptions) {
         tabSupport: 'الدعم المباشر',
         tabProfile: 'الملف الشخصي',
         newRequest: 'طلب تنسيق مجاني جديد',
-        paidSoon: 'الخدمات المدفوعة: قريباً',
+        thesisBtn: 'تجهيز مذكرة (مدفوع)',
         emptyReqs: 'لا توجد طلبات نشطة في حسابك بعد. ابدأ أول طلب تنسيق مجاني الآن.',
+        prefsTitle: 'تفضيلات التنسيق',
+        tlReceived: 'تم الاستلام',
+        tlProgress: 'قيد التنفيذ',
+        tlMerge: 'دمج إضافة',
+        tlDone: 'جاهز للتسليم',
+        rateTitle: 'قيّم جودة التنسيق',
+        ratePlaceholder: 'تعليق اختياري عن تجربتك...',
+        rateSave: 'حفظ التقييم',
+        rateSaved: 'شكراً لتقييمك!',
+        revTitle: 'طلب تعديل بسيط (مرة واحدة)',
+        revOpenBtn: 'طلب تعديل بسيط',
+        revPlaceholder: 'اكتب التعديل البسيط المطلوب بدقة...',
+        revSend: 'إرسال طلب التعديل',
+        revSubmitted: 'تم إرسال طلب التعديل البسيط المرتبط بهذا الطلب:',
+        pushTitle: 'إشعارات الهاتف والتطبيق',
+        pushDesc: 'استلم إشعاراً فورياً بمجرد تسليم ملفك المنسّق أو رد فريق الدعم.',
+        pushEnable: 'تفعيل الإشعارات',
+        pushDisable: 'إيقاف الإشعارات',
+        pushEnabledMsg: 'الإشعارات مفعّلة على هذا الجهاز.',
+        pushUnavailable: 'إشعارات Web Push غير مهيأة على الخادم بعد (يلزم مفاتيح VAPID في Vercel).',
+        pushDenied: 'تم حظر إذن الإشعارات في المتصفح. يرجى السماح بها من إعدادات الموقع.',
+        pushUnsupported: 'المتصفح لا يدعم Web Push حالياً. على iPhone ثبّت التطبيق على الشاشة الرئيسية أولاً.',
         submittedFiles: 'ملفاتك المرسلة',
         additionsTitle: 'الإضافات',
         deliverablesTitle: 'الملفات المستلمة (العمل المنجز)',
@@ -192,8 +242,30 @@ export async function renderAccount(opts: AccountViewOptions) {
         tabSupport: 'Direct support',
         tabProfile: 'Profile',
         newRequest: 'New free formatting request',
-        paidSoon: 'Paid services: Coming soon',
+        thesisBtn: 'Thesis prep (paid)',
         emptyReqs: 'No active requests yet. Submit your first free formatting request now.',
+        prefsTitle: 'Formatting preferences',
+        tlReceived: 'Received',
+        tlProgress: 'In progress',
+        tlMerge: 'Merge wait',
+        tlDone: 'Delivered',
+        rateTitle: 'Rate this delivery',
+        ratePlaceholder: 'Optional feedback comment...',
+        rateSave: 'Save rating',
+        rateSaved: 'Thanks for rating!',
+        revTitle: 'Minor revision request (1 allowed)',
+        revOpenBtn: 'Request minor revision',
+        revPlaceholder: 'Describe the small edit you need...',
+        revSend: 'Send revision request',
+        revSubmitted: 'Minor revision submitted for this request:',
+        pushTitle: 'App & Push Notifications',
+        pushDesc: 'Get instant alerts on your device when your file is delivered or support replies.',
+        pushEnable: 'Enable notifications',
+        pushDisable: 'Disable notifications',
+        pushEnabledMsg: 'Push notifications are active on this device.',
+        pushUnavailable: 'Web Push is not configured on the server yet (VAPID keys needed in Vercel).',
+        pushDenied: 'Notification permission is blocked in your browser settings.',
+        pushUnsupported: 'Web Push is unsupported here. On iPhone, add the app to Home Screen first.',
         submittedFiles: 'Your submitted files',
         additionsTitle: 'Additions',
         deliverablesTitle: 'Received files (completed work)',
@@ -625,8 +697,13 @@ export async function renderAccount(opts: AccountViewOptions) {
       const newReqBtn = el('button', `+ ${t.newRequest}`, 'primary');
       newReqBtn.type = 'button';
       newReqBtn.addEventListener('click', () => opts.onOpenNewRequest());
-      const paidTag = el('span', t.paidSoon, 'tag warning');
-      ctaBlock.append(newReqBtn, paidTag);
+      ctaBlock.append(newReqBtn);
+      if (opts.onOpenThesis) {
+        const thBtn = el('button', t.thesisBtn, 'secondary');
+        thBtn.type = 'button';
+        thBtn.addEventListener('click', () => opts.onOpenThesis?.());
+        ctaBlock.append(thBtn);
+      }
 
       profileBar.append(idBlock, ctaBlock);
       container.append(profileBar);
@@ -665,7 +742,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       label.dir = 'auto';
       const btns = el('div', undefined, 'admin-meta');
 
-      if (file.contentType === 'application/pdf') {
+      if (file.contentType === 'application/pdf' || isImageFile(file)) {
         const viewBtn = el('button', t.view, 'text-button');
         viewBtn.type = 'button';
         viewBtn.addEventListener('click', async () => {
@@ -704,6 +781,170 @@ export async function renderAccount(opts: AccountViewOptions) {
       return li;
     }
 
+    function renderTimeline(r: AccountRequestDTO): HTMLElement {
+      const hasMerge = r.additions.length > 0 || r.status === 'waiting_merge';
+      const steps: { label: string; state: 'done' | 'active' | 'pending' }[] = [
+        { label: t.tlReceived, state: 'done' },
+        {
+          label: t.tlProgress,
+          state: r.status === 'completed' || hasMerge ? 'done' : 'active'
+        }
+      ];
+      if (hasMerge) {
+        steps.push({
+          label: t.tlMerge,
+          state: r.status === 'completed' ? 'done' : 'active'
+        });
+      }
+      steps.push({
+        label: t.tlDone,
+        state: r.status === 'completed' ? 'done' : 'pending'
+      });
+
+      const ol = el('ol', undefined, 'req-timeline');
+      steps.forEach(s => {
+        const li = el('li', undefined, `tl-step is-${s.state}`);
+        li.append(el('span', s.state === 'done' ? '✓' : '', 'tl-dot'), el('small', s.label));
+        ol.append(li);
+      });
+      return ol;
+    }
+
+    function renderPrefsChips(r: AccountRequestDTO): HTMLElement | null {
+      const chips: string[] = [];
+      if (r.docType && r.docType !== 'other') chips.push(getDocTypeLabel(r.docType, lang));
+      if (r.citationStyle && r.citationStyle !== 'none') chips.push(getCitationLabel(r.citationStyle, lang));
+      if (r.fontChoice && r.fontChoice !== 'default') chips.push(getFontLabel(r.fontChoice, lang));
+      if (r.lineSpacing && r.lineSpacing !== 'default') chips.push(getSpacingLabel(r.lineSpacing, lang));
+      if (!chips.length && !r.formattingNotes) return null;
+
+      const wrap = el('div', undefined, 'prefs-display');
+      if (chips.length) {
+        const row = el('div', undefined, 'pref-chips-summary');
+        chips.forEach(c => row.append(el('span', c, 'pref-chip')));
+        wrap.append(row);
+      }
+      if (r.formattingNotes) {
+        wrap.append(el('small', `${t.prefsTitle}: ${r.formattingNotes}`, 'admin-date'));
+      }
+      return wrap;
+    }
+
+    function renderFeedbackControls(r: AccountRequestDTO): HTMLElement {
+      const wrap = el('div', undefined, 'feedback-panel');
+
+      // Star Rating
+      const rateBox = el('div', undefined, 'rate-box');
+      rateBox.append(el('strong', t.rateTitle));
+      let chosen = r.rating || 0;
+      const starsRow = el('div', undefined, 'star-row');
+      const starBtns: HTMLButtonElement[] = [];
+      const syncStars = () => {
+        starBtns.forEach((b, idx) => {
+          const filled = idx + 1 <= chosen;
+          b.classList.toggle('is-filled', filled);
+          b.textContent = filled ? '★' : '☆';
+          b.setAttribute('aria-pressed', String(idx + 1 === chosen));
+        });
+      };
+      for (let i = 1; i <= 5; i++) {
+        const sb = el('button', i <= chosen ? '★' : '☆', `star-btn${i <= chosen ? ' is-filled' : ''}`);
+        sb.type = 'button';
+        sb.setAttribute('aria-label', `${i} / 5`);
+        sb.addEventListener('click', () => {
+          chosen = i;
+          syncStars();
+        });
+        starBtns.push(sb);
+        starsRow.append(sb);
+      }
+      const commentInp = el('input');
+      commentInp.type = 'text';
+      commentInp.maxLength = 1000;
+      commentInp.placeholder = t.ratePlaceholder;
+      commentInp.value = r.feedbackComment || '';
+      const rateMsg = el('small', r.rating ? t.rateSaved : '', 'notice-inline');
+      const rateErr = el('small', '', 'error');
+      const rateBtn = el('button', t.rateSave, 'secondary small');
+      rateBtn.type = 'button';
+      rateBtn.addEventListener('click', async () => {
+        rateErr.textContent = '';
+        if (chosen < 1 || chosen > 5) {
+          rateErr.textContent = getApiErrorMessage('invalid_rating', lang);
+          return;
+        }
+        rateBtn.disabled = true;
+        try {
+          const res = await rateRequest(accessToken, r.id, chosen, commentInp.value.trim());
+          r.rating = res.rating;
+          r.feedbackComment = res.comment;
+          r.ratedAt = res.ratedAt;
+          rateMsg.textContent = t.rateSaved;
+        } catch (err) {
+          rateErr.textContent = getApiErrorMessage(err instanceof ApiError ? err.code : 'save_failed', lang);
+        } finally {
+          rateBtn.disabled = false;
+        }
+      });
+      const rateRow = el('div', undefined, 'rate-actions-row');
+      rateRow.append(commentInp, rateBtn);
+      rateBox.append(starsRow, rateRow, rateMsg, rateErr);
+      wrap.append(rateBox);
+
+      // Single Minor Revision Request
+      const revBox = el('div', undefined, 'revision-box');
+      if ((r.revisionCount || 0) >= 1) {
+        revBox.append(
+          el('strong', t.revSubmitted),
+          el('p', r.revisionNote || '', 'admin-text')
+        );
+      } else {
+        const revToggle = el('button', `↻ ${t.revOpenBtn}`, 'secondary small');
+        revToggle.type = 'button';
+        const revForm = el('form', undefined, 'revision-form hidden');
+        revForm.append(el('small', t.revTitle, 'admin-date'));
+        const revArea = el('textarea');
+        revArea.rows = 2;
+        revArea.maxLength = 1500;
+        revArea.placeholder = t.revPlaceholder;
+        revArea.required = true;
+        const revErr = el('small', '', 'error');
+        const revSend = el('button', t.revSend, 'primary small');
+        revSend.type = 'submit';
+        revForm.append(revArea, revErr, revSend);
+        revToggle.addEventListener('click', () => {
+          revForm.classList.toggle('hidden');
+          if (!revForm.classList.contains('hidden')) revArea.focus();
+        });
+        revForm.addEventListener('submit', async e => {
+          e.preventDefault();
+          revErr.textContent = '';
+          const note = revArea.value.trim();
+          if (note.length < 3) {
+            revErr.textContent = getApiErrorMessage('revision_note_required', lang);
+            return;
+          }
+          revSend.disabled = true;
+          try {
+            const res = await requestRevision(accessToken, r.id, note);
+            r.revisionCount = res.revisionCount;
+            r.revisionNote = res.revisionNote;
+            r.revisionRequestedAt = res.revisionRequestedAt;
+            r.status = res.status;
+            draw();
+          } catch (err) {
+            revErr.textContent = getApiErrorMessage(err instanceof ApiError ? err.code : 'save_failed', lang);
+          } finally {
+            revSend.disabled = false;
+          }
+        });
+        revBox.append(revToggle, revForm);
+      }
+      wrap.append(revBox);
+
+      return wrap;
+    }
+
     function drawRequestsTab(panel: HTMLElement) {
       const topRow = el('div', undefined, 'panel-top-row');
       const refreshBtn = el('button', t.refresh, 'secondary');
@@ -732,6 +973,8 @@ export async function renderAccount(opts: AccountViewOptions) {
       }
 
       const list = el('div', undefined, 'admin-cards');
+      const countdownEls: { node: HTMLElement; expiresAt: string }[] = [];
+
       for (const r of data.requests) {
         const card = el('article', undefined, 'request-card');
         const head = el('div', undefined, 'request-card-head');
@@ -748,13 +991,20 @@ export async function renderAccount(opts: AccountViewOptions) {
           } catch { /* ignore */ }
         });
         const st = statusLabel(r.status, ar);
-        left.append(codeStrong, copyBtn, el('span', st.text, `tag ${st.tone}`));
+        const cd = formatCountdown(r.expiresAt, lang);
+        const cdPill = el('span', `⏱ ${cd.label}`, `countdown-pill is-${cd.level}`);
+        countdownEls.push({ node: cdPill, expiresAt: r.expiresAt });
+        left.append(codeStrong, copyBtn, el('span', st.text, `tag ${st.tone}`), cdPill);
 
         const addBtn = el('button', `+ ${t.addMore}`, 'secondary');
         addBtn.type = 'button';
         addBtn.addEventListener('click', () => opts.onOpenAddition(r.code));
         head.append(left, addBtn);
         card.append(head);
+
+        if (r.status !== 'cancelled') {
+          card.append(renderTimeline(r));
+        }
 
         const dates = el('div', undefined, 'admin-meta');
         dates.append(
@@ -763,14 +1013,17 @@ export async function renderAccount(opts: AccountViewOptions) {
         );
         card.append(dates);
 
+        const prefsEl = renderPrefsChips(r);
+        if (prefsEl) card.append(prefsEl);
+
         if (r.activeWaitUntil) {
           card.append(
             el('div', `${t.waitNotice}: ${formatDateTime(r.activeWaitUntil, lang)}`, 'admin-alert warning')
           );
         }
 
-        // Deliverables (completed files received from team!)
-        if (r.deliverables.length || r.deliveryNote) {
+        // Deliverables (completed files received from team!) + Rating & single revision
+        if (r.deliverables.length || r.deliveryNote || r.status === 'completed') {
           const delivBox = el('section', undefined, 'deliverables-box');
           delivBox.append(el('h3', t.deliverablesTitle));
           if (r.deliveredAt) {
@@ -783,6 +1036,9 @@ export async function renderAccount(opts: AccountViewOptions) {
             const ul = el('ul', undefined, 'admin-files');
             r.deliverables.forEach(f => ul.append(fileRow(f, true)));
             delivBox.append(ul);
+          }
+          if (r.status === 'completed') {
+            delivBox.append(renderFeedbackControls(r));
           }
           card.append(delivBox);
         }
@@ -821,6 +1077,16 @@ export async function renderAccount(opts: AccountViewOptions) {
         list.append(card);
       }
       panel.append(list);
+
+      if (countdownEls.length) {
+        countdownTimer = window.setInterval(() => {
+          for (const item of countdownEls) {
+            const next = formatCountdown(item.expiresAt, lang);
+            item.node.textContent = `⏱ ${next.label}`;
+            item.node.className = `countdown-pill is-${next.level}`;
+          }
+        }, 30_000);
+      }
     }
 
     function drawSupportTab(panel: HTMLElement) {
@@ -1012,7 +1278,81 @@ export async function renderAccount(opts: AccountViewOptions) {
         }
       });
 
-      card.append(form, passCard);
+      // Push Notifications section
+      const pushCard = el('div', undefined, 'push-settings-card');
+      pushCard.append(el('h3', t.pushTitle), el('p', t.pushDesc, 'admin-date'));
+      const pushStatus = el('p', '', 'notice');
+      const pushBtn = el('button', t.pushEnable, 'secondary');
+      pushBtn.type = 'button';
+      pushCard.append(pushBtn, pushStatus);
+
+      const initPushState = async () => {
+        if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+          pushBtn.disabled = true;
+          pushStatus.textContent = t.pushUnsupported;
+          return;
+        }
+        const cfg = await getPushPublicKey();
+        if (!cfg.enabled || !cfg.publicKey) {
+          pushBtn.disabled = true;
+          pushStatus.textContent = t.pushUnavailable;
+          return;
+        }
+        if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+          pushBtn.disabled = true;
+          pushStatus.textContent = t.pushDenied;
+          return;
+        }
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const existing = await reg.pushManager.getSubscription();
+          let subscribed = Boolean(existing);
+          const syncBtn = () => {
+            pushBtn.textContent = subscribed ? t.pushDisable : t.pushEnable;
+            pushBtn.className = subscribed ? 'secondary' : 'primary';
+            pushStatus.textContent = subscribed ? t.pushEnabledMsg : '';
+          };
+          syncBtn();
+
+          pushBtn.addEventListener('click', async () => {
+            pushBtn.disabled = true;
+            try {
+              if (subscribed) {
+                const cur = await reg.pushManager.getSubscription();
+                if (cur) {
+                  await removePushSubscription(accessToken, cur.endpoint).catch(() => {});
+                  await cur.unsubscribe().catch(() => {});
+                }
+                subscribed = false;
+                syncBtn();
+              } else {
+                const perm = await Notification.requestPermission();
+                if (perm !== 'granted') {
+                  pushStatus.textContent = t.pushDenied;
+                  return;
+                }
+                const sub = await reg.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: urlBase64ToUint8Array(cfg.publicKey!)
+                });
+                await savePushSubscription(accessToken, sub.toJSON());
+                subscribed = true;
+                syncBtn();
+              }
+            } catch {
+              pushStatus.textContent = getApiErrorMessage('service_error', lang);
+            } finally {
+              pushBtn.disabled = false;
+            }
+          });
+        } catch {
+          pushBtn.disabled = true;
+          pushStatus.textContent = t.pushUnsupported;
+        }
+      };
+      void initPushState();
+
+      card.append(form, pushCard, passCard);
       panel.append(card);
     }
 

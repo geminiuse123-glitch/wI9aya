@@ -6,6 +6,7 @@ import { createAdminHandler } from '../server/admin.js';
 import { createCleanupHandler } from '../server/cleanup.js';
 import { createIntakeHandler } from '../server/intake.js';
 import { runRetentionCleanup } from '../server/retention.js';
+import { createThesisHandler } from '../server/thesis.js';
 import { createTrackHandler } from '../server/track.js';
 
 const PDF_BYTES = Buffer.from('%PDF-1.7\n%mock pdf\n', 'ascii');
@@ -21,7 +22,9 @@ function createMockSupabase() {
     wi9ayah_additions: [],
     wi9ayah_files: [],
     wi9ayah_support_messages: [],
-    wi9ayah_rate_limits: []
+    wi9ayah_rate_limits: [],
+    wi9ayah_thesis_inquiries: [],
+    wi9ayah_push_subscriptions: []
   };
   const storageMap = new Map();
   const usersByToken = new Map();
@@ -67,6 +70,7 @@ function createMockSupabase() {
     }
     select() { return this; }
     insert(data) { this.op = 'insert'; this.payload = Array.isArray(data) ? data : [data]; return this; }
+    upsert(data, opts = {}) { this.op = 'upsert'; this.payload = Array.isArray(data) ? data : [data]; this.onConflict = opts.onConflict || 'id'; return this; }
     update(data) { this.op = 'update'; this.payload = data; return this; }
     delete() { this.op = 'delete'; return this; }
     eq(col, val) { this.filters.push(r => r[col] === val); return this; }
@@ -98,6 +102,23 @@ function createMockSupabase() {
           inserted.push({ ...rec });
         }
         return this.wantSingle || this.wantMaybeSingle ? { data: inserted[0], error: null } : { data: inserted, error: null };
+      }
+
+      if (this.op === 'upsert') {
+        const upserted = [];
+        const conflictKey = this.onConflict || 'id';
+        for (const item of this.payload) {
+          const existing = rows.find(r => r[conflictKey] === item[conflictKey]);
+          if (existing) {
+            Object.assign(existing, item);
+            upserted.push({ ...existing });
+          } else {
+            const rec = { id: item.id || randomUUID(), ...item };
+            rows.push(rec);
+            upserted.push({ ...rec });
+          }
+        }
+        return this.wantSingle || this.wantMaybeSingle ? { data: upserted[0], error: null } : { data: upserted, error: null };
       }
 
       let matched = rows.filter(r => this.filters.every(fn => fn(r)));
@@ -267,6 +288,7 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   const intake = createIntakeHandler({ getConfig: () => config, nowFn });
   const track = createTrackHandler({ getConfig: () => config, nowFn });
   const admin = createAdminHandler({ getConfig: () => config, nowFn });
+  const thesis = createThesisHandler({ getConfig: () => config, nowFn });
   const cleanup = createCleanupHandler({ getDb: () => db, getCronSecret: () => 'cron-xyz', nowFn });
 
   // Seed admin user
@@ -318,7 +340,7 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   assert.equal(paidAttempt.status, 400);
   assert.equal(paidAttempt.body.error, 'service_coming_soon');
 
-  // 4. Student 1 submits free multi-file request (PDF + DOCX)
+  // 4. Student 1 submits free multi-file request (PDF + DOCX) WITH formatting prefs
   const prep = await invoke(intake, {
     headers: { authorization: `Bearer ${jwt1}` },
     body: {
@@ -327,6 +349,11 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
       lang: 'ar',
       consent: true,
       text: 'ملخص البحث',
+      docType: 'university_research',
+      citationStyle: 'apa',
+      fontChoice: 'cairo',
+      lineSpacing: '1.5',
+      formattingNotes: 'يرجى إضافة فهرس',
       files: [{ name: 'بحث.pdf', size: PDF_BYTES.length }, { name: 'مسودة.docx', size: DOCX_BYTES.length }]
     }
   });
@@ -409,6 +436,92 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   assert.equal(me.body.requests[0].status, 'completed');
   assert.equal(me.body.requests[0].deliverables.length, 1);
   assert.equal(me.body.requests[0].deliveryNote, 'تم التنسيق الكامل بنجاح');
+  assert.equal(me.body.requests[0].docType, 'university_research');
+  assert.equal(me.body.requests[0].citationStyle, 'apa');
+  assert.equal(me.body.requests[0].fontChoice, 'cairo');
+  assert.equal(me.body.requests[0].lineSpacing, '1.5');
+
+  // 9b. Post-delivery rating & single minor revision limit (409 on 2nd attempt)
+  const rateRes = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'rate_request', requestId: prep.body.requestId, rating: 5, comment: 'عمل ممتاز جداً' }
+  });
+  assert.equal(rateRes.status, 200);
+  assert.equal(rateRes.body.rating, 5);
+
+  const rev1 = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'request_revision', requestId: prep.body.requestId, note: 'تكبير خط العنوان الأول' }
+  });
+  assert.equal(rev1.status, 200);
+  assert.equal(rev1.body.status, 'in_progress');
+  assert.equal(rev1.body.revisionCount, 1);
+
+  const rev2 = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'request_revision', requestId: prep.body.requestId, note: 'محاولة ثانية' }
+  });
+  assert.equal(rev2.status, 409);
+  assert.equal(rev2.body.error, 'revision_limit_reached');
+
+  // 9c. Push key endpoint + subscribe / remove
+  const pushKey = await invoke(account, { method: 'GET', query: { action: 'push_key' } });
+  assert.equal(pushKey.status, 200);
+  assert.equal(pushKey.body.enabled, false);
+  const subSave = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: {
+      action: 'save_push_subscription',
+      subscription: {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/student-sub-123456',
+        keys: { p256dh: 'B'.repeat(40), auth: 'A'.repeat(16) }
+      }
+    }
+  });
+  assert.equal(subSave.status, 200);
+  assert.equal(db.tables.wi9ayah_push_subscriptions.length, 1);
+  const subDel = await invoke(account, {
+    headers: { authorization: `Bearer ${jwt1}` },
+    body: { action: 'remove_push_subscription', endpoint: 'https://fcm.googleapis.com/fcm/send/student-sub-123456' }
+  });
+  assert.equal(subDel.status, 200);
+  assert.equal(db.tables.wi9ayah_push_subscriptions.length, 0);
+
+  // 9d. Paid thesis inquiry submission + admin list + status update + delete
+  const ths = await invoke(thesis, {
+    body: {
+      first: 'سارة',
+      last: 'محمد',
+      whatsapp: '+201001234567',
+      degree: 'master',
+      topic: 'أثر التعليم الرقمي في الجامعات',
+      notes: 'تخصص تربية',
+      lang: 'ar'
+    }
+  });
+  assert.equal(ths.status, 201);
+  assert.match(ths.body.code, /^THS-[A-Z0-9]{6}$/);
+
+  const adminWithThesis = await invoke(admin, { method: 'GET', headers: { authorization: 'Bearer admin-jwt' } });
+  assert.equal(adminWithThesis.status, 200);
+  assert.equal(adminWithThesis.body.thesisInquiries.length, 1);
+  assert.equal(adminWithThesis.body.stats.thesisNew, 1);
+  assert.equal(adminWithThesis.body.notifications.some(n => n.kind === 'thesis_inquiry' && n.trackingCode === ths.body.code), true);
+  assert.equal(adminWithThesis.body.notifications.some(n => n.kind === 'revision_requested' && n.trackingCode === prep.body.code), true);
+
+  const thsUpd = await invoke(admin, {
+    headers: { authorization: 'Bearer admin-jwt' },
+    body: { action: 'update_thesis_status', thesisId: ths.body.id, status: 'contacted' }
+  });
+  assert.equal(thsUpd.status, 200);
+  assert.equal(thsUpd.body.status, 'contacted');
+
+  const thsDel = await invoke(admin, {
+    headers: { authorization: 'Bearer admin-jwt' },
+    body: { action: 'delete_thesis', thesisId: ths.body.id }
+  });
+  assert.equal(thsDel.status, 200);
+  assert.equal(db.tables.wi9ayah_thesis_inquiries.length, 0);
 
   // Student downloads own deliverable, Student 2 is blocked (403)
   const delivId = me.body.requests[0].deliverables[0].id;

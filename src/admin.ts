@@ -1,15 +1,26 @@
 import {
+  ALLOWED_FILE_ACCEPT,
   deleteRequestRecord,
+  deleteThesisInquiry,
   fetchAdminStudents,
   fetchAdminSupportMessages,
   fetchSignedFileUrl,
   formatBytes,
+  formatCountdown,
   getAdminSession,
   getApiErrorMessage,
+  getCitationLabel,
+  getDegreeLabel,
+  getDocTypeLabel,
+  getFontLabel,
+  getSpacingLabel,
+  getThesisStatusLabel,
+  isImageFile,
   replyAdminSupport,
   retryNotification,
   runAdminCleanup,
   updateRequestStatus,
+  updateThesisStatus,
   uploadDeliverableFlow,
   validateSelectedFiles,
   type AdminFileDTO,
@@ -19,7 +30,9 @@ import {
   type AdminStudentDTO,
   type Language,
   type RequestStatus,
-  type SupportMessageDTO
+  type SupportMessageDTO,
+  type ThesisInquiryDTO,
+  type ThesisStatus
 } from './api';
 import { supabase } from './supabase';
 
@@ -79,6 +92,7 @@ function fileExtTag(file: AdminFileDTO): { ext: string; tone: string } {
   const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
   if (ext === 'PDF') return { ext: 'PDF', tone: 'pdf' };
   if (ext === 'DOC' || ext === 'DOCX') return { ext, tone: 'doc' };
+  if (ext === 'PNG' || ext === 'JPG' || ext === 'JPEG' || ext === 'WEBP') return { ext: ext === 'JPEG' ? 'JPG' : ext, tone: 'img' };
   return { ext: ext.slice(0, 4), tone: 'generic' };
 }
 
@@ -273,6 +287,18 @@ export async function renderAdmin(
         notifNewAdd: (name: string, code: string, n: number) =>
           n > 0 ? `إضافة جديدة (${n} ملفات) من ${name} · ${code}` : `إضافة نصية من ${name} · ${code}`,
         notifNewMsg: (name: string) => `رسالة دعم جديدة من ${name}`,
+        notifRevision: (name: string, code: string) => `طلب تعديل بسيط من ${name} · ${code}`,
+        notifThesis: (name: string, code: string) => `طلب تجهيز مذكرة جديد من ${name} · ${code}`,
+        tabFolders: 'مجلدات الطلاب والطلبات',
+        tabThesis: 'طلبات تجهيز المذكرات',
+        thesisEmpty: 'لا توجد طلبات تجهيز مذكرات بعد.',
+        thesisWaBtn: 'تواصل واتساب',
+        thesisDeleteConfirm: 'هل تريد حذف طلب المذكرة هذا نهائياً؟',
+        thesisTopicLabel: 'الموضوع',
+        thesisNotesLabel: 'ملاحظات',
+        prefsTitle: 'تفضيلات التنسيق',
+        ratingLabel: 'تقييم الطالب',
+        revisionBadge: 'طلب تعديل بسيط',
         notifOpen: 'فتح',
         openFolderHint: 'افتح المجلد',
         expandAll: 'توسيع الكل',
@@ -362,6 +388,18 @@ export async function renderAdmin(
         notifNewAdd: (name: string, code: string, n: number) =>
           n > 0 ? `New addition (${n} files) from ${name} · ${code}` : `New text addition from ${name} · ${code}`,
         notifNewMsg: (name: string) => `New support message from ${name}`,
+        notifRevision: (name: string, code: string) => `Minor revision requested by ${name} · ${code}`,
+        notifThesis: (name: string, code: string) => `New thesis inquiry from ${name} · ${code}`,
+        tabFolders: 'Student folders',
+        tabThesis: 'Thesis inquiries',
+        thesisEmpty: 'No thesis preparation inquiries yet.',
+        thesisWaBtn: 'Chat on WhatsApp',
+        thesisDeleteConfirm: 'Permanently delete this thesis inquiry?',
+        thesisTopicLabel: 'Topic',
+        thesisNotesLabel: 'Notes',
+        prefsTitle: 'Formatting preferences',
+        ratingLabel: 'Student rating',
+        revisionBadge: 'Minor revision requested',
         notifOpen: 'Open',
         openFolderHint: 'Open folder',
         expandAll: 'Expand all',
@@ -494,6 +532,7 @@ export async function renderAdmin(
     container.replaceChildren();
 
     let viewMode: 'folders' | 'list' = 'folders';
+    let mainTab: 'students' | 'thesis' = 'students';
     let selectedStudentId: string | null = null;
     let selectedRequestId: string | null = null;
     let lastData: AdminListResponse | null = null;
@@ -571,6 +610,17 @@ export async function renderAdmin(
 
     const statsEl = el('div', undefined, 'admin-stats');
 
+    const sectionTabs = el('div', undefined, 'portal-tabs admin-main-tabs');
+    const studentsTabBtn = el('button', undefined, 'portal-tab active');
+    studentsTabBtn.type = 'button';
+    studentsTabBtn.append(el('span', t.tabFolders));
+    const thesisTabBtn = el('button', undefined, 'portal-tab');
+    thesisTabBtn.type = 'button';
+    thesisTabBtn.append(el('span', t.tabThesis));
+    const thesisTabBadge = el('span', '0', 'count-badge hidden');
+    thesisTabBtn.append(thesisTabBadge);
+    sectionTabs.append(studentsTabBtn, thesisTabBtn);
+
     const toolbar = el('div', undefined, 'admin-toolbar');
     const searchLabel = el('label', undefined, 'admin-search');
     const searchInput = el('input');
@@ -612,7 +662,20 @@ export async function renderAdmin(
     const contentArea = el('div', undefined, 'admin-content-area');
     contentArea.setAttribute('aria-live', 'polite');
 
-    container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, toolbar, explorerBar, contentArea);
+    container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, sectionTabs, toolbar, explorerBar, contentArea);
+
+    studentsTabBtn.addEventListener('click', () => {
+      mainTab = 'students';
+      studentsTabBtn.classList.add('active');
+      thesisTabBtn.classList.remove('active');
+      if (lastData) renderData(lastData);
+    });
+    thesisTabBtn.addEventListener('click', () => {
+      mainTab = 'thesis';
+      thesisTabBtn.classList.add('active');
+      studentsTabBtn.classList.remove('active');
+      if (lastData) renderData(lastData);
+    });
 
     foldersViewBtn.addEventListener('click', () => {
       viewMode = 'folders';
@@ -640,6 +703,8 @@ export async function renderAdmin(
     function formatNotifMessage(n: AdminNotificationDTO): string {
       if (n.kind === 'new_request') return t.notifNewReq(n.studentName, n.trackingCode || '', n.filesCount);
       if (n.kind === 'new_addition') return t.notifNewAdd(n.studentName, n.trackingCode || '', n.filesCount);
+      if (n.kind === 'revision_requested') return t.notifRevision(n.studentName, n.trackingCode || '');
+      if (n.kind === 'thesis_inquiry') return t.notifThesis(n.studentName, n.trackingCode || '');
       return t.notifNewMsg(n.studentName);
     }
 
@@ -693,6 +758,17 @@ export async function renderAdmin(
       markNotifRead(n.id);
       notifPanelOpen = false;
       notifPanel.classList.add('hidden');
+      if (n.kind === 'thesis_inquiry') {
+        mainTab = 'thesis';
+        thesisTabBtn.classList.add('active');
+        studentsTabBtn.classList.remove('active');
+        if (lastData) renderData(lastData);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      mainTab = 'students';
+      studentsTabBtn.classList.add('active');
+      thesisTabBtn.classList.remove('active');
       viewMode = 'folders';
       foldersViewBtn.classList.add('active');
       listViewBtn.classList.remove('active');
@@ -776,7 +852,18 @@ export async function renderAdmin(
           row.type = 'button';
           const top = el('div', undefined, 'notif-item-top');
           top.append(
-            el('span', n.kind === 'support_message' ? '💬' : n.kind === 'new_addition' ? '📎' : '📁'),
+            el(
+              'span',
+              n.kind === 'support_message'
+                ? '💬'
+                : n.kind === 'new_addition'
+                  ? '📎'
+                  : n.kind === 'revision_requested'
+                    ? '↻'
+                    : n.kind === 'thesis_inquiry'
+                      ? '🎓'
+                      : '📁'
+            ),
             el('strong', formatNotifMessage(n))
           );
           if (isUnread) top.append(el('span', undefined, 'unread-dot'));
@@ -807,7 +894,7 @@ export async function renderAdmin(
         const size = el('small', `${tag.ext} · ${formatBytes(f.size)}`, 'admin-date');
         const actions = el('div', undefined, 'file-tile-actions');
 
-        if (f.contentType === 'application/pdf') {
+        if (f.contentType === 'application/pdf' || isImageFile(f)) {
           const viewBtn = el('button', t.view, 'text-button copy-mini');
           viewBtn.type = 'button';
           viewBtn.addEventListener('click', async () => {
@@ -944,12 +1031,49 @@ export async function renderAdmin(
       const rBody = el('div', undefined, 'admin-request-body');
 
       const metaRow = el('div', undefined, 'admin-meta');
+      const cd = formatCountdown(r.expiresAt, lang);
       metaRow.append(
         el('span', `${t.createdAt}: ${formatDateTime(r.createdAt, lang)}`, 'admin-date'),
-        el('span', `${t.expiresAt}: ${formatDateTime(r.expiresAt, lang)}`, 'admin-date'),
+        el('span', `⏱ ${cd.label}`, `countdown-pill is-${cd.level}`),
         mailBadge(r.notificationState, r.notificationError)
       );
       rBody.append(metaRow);
+
+      // Formatting preferences chips + notes
+      const prefChips: string[] = [];
+      if (r.docType && r.docType !== 'other') prefChips.push(getDocTypeLabel(r.docType, lang));
+      if (r.citationStyle && r.citationStyle !== 'none') prefChips.push(getCitationLabel(r.citationStyle, lang));
+      if (r.fontChoice && r.fontChoice !== 'default') prefChips.push(getFontLabel(r.fontChoice, lang));
+      if (r.lineSpacing && r.lineSpacing !== 'default') prefChips.push(getSpacingLabel(r.lineSpacing, lang));
+      if (prefChips.length || r.formattingNotes) {
+        const prefBox = el('div', undefined, 'prefs-display');
+        if (prefChips.length) {
+          const row = el('div', undefined, 'pref-chips-summary');
+          prefChips.forEach(c => row.append(el('span', c, 'pref-chip')));
+          prefBox.append(row);
+        }
+        if (r.formattingNotes) {
+          prefBox.append(el('small', `${t.prefsTitle}: ${r.formattingNotes}`, 'admin-date'));
+        }
+        rBody.append(prefBox);
+      }
+
+      // Revision request alert
+      if ((r.revisionCount || 0) > 0 && r.revisionNote) {
+        const revAlert = el('div', undefined, 'admin-alert warning revision-admin-box');
+        revAlert.append(el('strong', `↻ ${t.revisionBadge}`), el('p', r.revisionNote));
+        rBody.append(revAlert);
+      }
+
+      // Student post-delivery rating
+      if (typeof r.rating === 'number' && r.rating >= 1) {
+        const rateCard = el('div', undefined, 'admin-rating-box');
+        rateCard.append(
+          el('strong', `${t.ratingLabel}: ${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)} (${r.rating}/5)`)
+        );
+        if (r.feedbackComment) rateCard.append(el('p', r.feedbackComment, 'admin-text'));
+        rBody.append(rateCard);
+      }
 
       const actionsRow = el('div', undefined, 'admin-request-actions');
       const statusSelect = el('select');
@@ -1050,7 +1174,7 @@ export async function renderAdmin(
       const dFiles = el('input');
       dFiles.type = 'file';
       dFiles.multiple = true;
-      dFiles.accept = '.pdf,.doc,.docx';
+      dFiles.accept = ALLOWED_FILE_ACCEPT;
       const dNote = el('textarea');
       dNote.rows = 2;
       dNote.maxLength = 5000;
@@ -1349,9 +1473,130 @@ export async function renderAdmin(
       contentArea.append(cards);
     }
 
+    function renderThesisInquiriesView(data: AdminListResponse) {
+      contentArea.replaceChildren();
+      explorerBar.classList.add('hidden');
+      const q = searchInput.value.trim().toLowerCase();
+      let list: ThesisInquiryDTO[] = data.thesisInquiries || [];
+      if (q) {
+        list = list.filter(item =>
+          [item.name, item.code, item.whatsapp, item.topic, item.notes, getDegreeLabel(item.degree, lang)]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        );
+      }
+      if (!list.length) {
+        contentArea.append(el('p', q ? t.noMatches : t.thesisEmpty, 'admin-empty'));
+        return;
+      }
+
+      const grid = el('div', undefined, 'thesis-admin-grid');
+      for (const item of list) {
+        const card = el('article', undefined, `thesis-admin-card${item.status === 'new' ? ' is-new' : ''}`);
+        const top = el('div', undefined, 'thesis-admin-head');
+        const nameWrap = el('div');
+        nameWrap.append(el('strong', item.name));
+        const codeEl = el('small', item.code, 'req-code-sm');
+        codeEl.dir = 'ltr';
+        nameWrap.append(codeEl);
+
+        const badges = el('div', undefined, 'admin-meta');
+        badges.append(el('span', getDegreeLabel(item.degree, lang), 'tag info'));
+        const stTone =
+          item.status === 'new' ? 'danger' : item.status === 'contacted' ? 'warning' : item.status === 'in_progress' ? 'success' : '';
+        badges.append(el('span', getThesisStatusLabel(item.status, lang), `tag${stTone ? ` ${stTone}` : ''}`));
+        top.append(nameWrap, badges);
+
+        const topicP = el('p', undefined, 'thesis-admin-topic');
+        topicP.append(el('strong', `${t.thesisTopicLabel}: `), item.topic);
+        card.append(top, topicP);
+
+        if (item.notes) {
+          const notesP = el('p', undefined, 'admin-date');
+          notesP.append(el('strong', `${t.thesisNotesLabel}: `), item.notes);
+          card.append(notesP);
+        }
+
+        const waDigits = item.whatsapp.replace(/\D/g, '');
+        const metaRow = el('div', undefined, 'thesis-admin-meta');
+        const waSpan = el('span', item.whatsapp, 'thesis-wa-num');
+        waSpan.dir = 'ltr';
+        metaRow.append(waSpan, el('small', formatDateTime(item.createdAt, lang), 'admin-date'));
+        card.append(metaRow);
+
+        const actions = el('div', undefined, 'thesis-admin-actions');
+        if (waDigits.length >= 7) {
+          const waMsg = encodeURIComponent(
+            ar
+              ? `مرحباً ${item.firstName}، معك فريق وقاية برو بخصوص طلب تجهيز المذكرة (${item.code}).`
+              : `Hello ${item.firstName}, this is WI9AYAH PRO regarding your thesis inquiry (${item.code}).`
+          );
+          const waLink = document.createElement('a');
+          waLink.href = `https://wa.me/${waDigits}?text=${waMsg}`;
+          waLink.target = '_blank';
+          waLink.rel = 'noopener noreferrer';
+          waLink.className = 'primary small wa-btn';
+          waLink.textContent = t.thesisWaBtn;
+          actions.append(waLink);
+        }
+
+        const sel = el('select', undefined, 'thesis-status-select');
+        for (const stVal of ['new', 'contacted', 'in_progress', 'closed'] as const) {
+          const opt = el('option', getThesisStatusLabel(stVal, lang));
+          opt.value = stVal;
+          sel.append(opt);
+        }
+        sel.value = item.status;
+        sel.addEventListener('change', async () => {
+          sel.disabled = true;
+          try {
+            const nextStatus = sel.value as ThesisStatus;
+            await updateThesisStatus(token, item.id, nextStatus);
+            item.status = nextStatus;
+            if (nextStatus !== 'new') markNotifRead(`ths:${item.id}`);
+            renderData(data);
+          } catch (err) {
+            sel.value = item.status;
+            showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+          } finally {
+            sel.disabled = false;
+          }
+        });
+        actions.append(sel);
+
+        const delBtn = el('button', t.delete.replace(' الطلب', ''), 'secondary danger-btn small');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
+          if (!window.confirm(t.thesisDeleteConfirm)) return;
+          delBtn.disabled = true;
+          try {
+            await deleteThesisInquiry(token, item.id);
+            await loadData(false);
+          } catch (err) {
+            showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+            delBtn.disabled = false;
+          }
+        });
+        actions.append(delBtn);
+
+        card.append(actions);
+        grid.append(card);
+      }
+      contentArea.append(grid);
+    }
+
     function renderData(data: AdminListResponse) {
       statsEl.replaceChildren();
       const unreadCount = getUnreadNotifs().length;
+      const thesisNew = data.stats.thesisNew ?? (data.thesisInquiries || []).filter(i => i.status === 'new').length;
+      if (thesisNew > 0) {
+        thesisTabBadge.textContent = String(thesisNew);
+        thesisTabBadge.classList.remove('hidden');
+      } else {
+        thesisTabBadge.classList.add('hidden');
+      }
+
       for (const [label, value] of [
         [t.students, data.stats.students],
         [t.requests, data.stats.requests],
@@ -1371,6 +1616,13 @@ export async function renderAdmin(
         overdueBanner.classList.add('hidden');
       }
 
+      filterSelect.classList.toggle('hidden', mainTab === 'thesis');
+      viewSwitch.classList.toggle('hidden', mainTab === 'thesis');
+
+      if (mainTab === 'thesis') {
+        renderThesisInquiriesView(data);
+        return;
+      }
       if (viewMode === 'folders') renderFolderExplorer(data);
       else renderListView(data);
     }

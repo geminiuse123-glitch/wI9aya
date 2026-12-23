@@ -44,8 +44,9 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
         {
           heading: 'خدماتنا الحالية والمستقبلية',
           bullets: [
-            'التنسيق المجاني للطلبة (متاح الآن): تنسيق النصوص وملفات PDF وDOC وDOCX واستلام العمل المنجز داخل حساب الطالب.',
-            'الخدمات المتقدمة المدفوعة (قريباً): تجهيز مذكرات الماجستير والأعمال البحثية المتقدمة بمواعيد وتفاصيل واضحة قبل بدء العمل.'
+            'التنسيق المجاني للطلبة (متاح الآن): تنسيق النصوص وملفات PDF وDOC وDOCX والصور المرجعية (PNG/JPG/WebP) مع تفضيلات التنسيق واستلام العمل والتقييم وطلب تعديل بسيط واحد.',
+            'الأدوات الأكاديمية المجانية (/tools): حاسبة الكلمات والصفحات ومولّد المراجع العلمية APA 7 وMLA 9 وChicago مجاناً دون تسجيل.',
+            'تجهيز المذكرات والرسائل (مدفوعة — متاحة للطلب): ليسانس، ماستر، ودكتوراه عبر نموذج الطلب السريع والتواصل المباشر على واتساب.'
           ]
         },
         {
@@ -69,7 +70,9 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           bullets: [
             'بيانات الحساب: الاسم، اللقب، البريد الإلكتروني، وكلمة مرور مشفّرة (عبر Supabase Auth).',
             'الصورة الشخصية (مطلوبة عند إنشاء الحساب — يظهر فيها الوجه): PNG أو JPG أو WebP بحجم أقصى 2 ميجابايت، محفوظة في مخزن خاص.',
-            'محتوى الطلبات والإضافات: النصوص الملصقة وملفات PDF وDOC وDOCX التي تختار رفعها.',
+            'محتوى الطلبات والإضافات: النصوص الملصقة وملفات PDF وDOC وDOCX والصور المرجعية (PNG/JPG/WebP) وتفضيلات التنسيق التي تختار إرسالها.',
+            'طلبات تجهيز المذكرات (اختياري): الاسم واللقب ورقم واتساب والدرجة العلمية وموضوع البحث للمساعدة في التواصل معك.',
+            'اشتراكات إشعارات المتصفح/التطبيق (اختياري): تُخزّن مفاتيح Web Push لإرسال إشعار التسليم أو رد الدعم فقط عند تفعيلها من حسابك.',
             'رسائل الدعم المباشر: الرسائل المتبادلة بينك وبين فريق الدعم داخل حسابك.',
             'بيانات تقنية للحماية من السبام: بصمة مشفّرة (SHA-256 مملّحة) لتحديد معدل الطلبات، دون تخزين عنوان IP الخام في قاعدة البيانات.'
           ]
@@ -371,8 +374,8 @@ export function renderStaticPage(opts: {
   const data = content[lang][page];
 
   const navLabels = ar
-    ? { home: 'الرئيسية', about: 'من نحن', faq: 'الأسئلة الشائعة', privacy: 'سياسة الخصوصية', terms: 'الشروط والأحكام', account: isLoggedIn ? 'حسابي' : 'تسجيل الدخول', back: 'العودة للرئيسية', footer: 'من تطوير وقاية | Developed by WI9AYAH' }
-    : { home: 'Home', about: 'About us', faq: 'FAQ', privacy: 'Privacy policy', terms: 'Terms', account: isLoggedIn ? 'My account' : 'Sign in', back: 'Back home', footer: 'من تطوير وقاية | Developed by WI9AYAH' };
+    ? { home: 'الرئيسية', tools: 'الأدوات', about: 'من نحن', faq: 'الأسئلة الشائعة', privacy: 'سياسة الخصوصية', terms: 'الشروط والأحكام', account: isLoggedIn ? 'حسابي' : 'تسجيل الدخول', back: 'العودة للرئيسية', footer: 'من تطوير وقاية | Developed by WI9AYAH' }
+    : { home: 'Home', tools: 'Tools', about: 'About us', faq: 'FAQ', privacy: 'Privacy policy', terms: 'Terms', account: isLoggedIn ? 'My account' : 'Sign in', back: 'Back home', footer: 'من تطوير وقاية | Developed by WI9AYAH' };
 
   document.title = `${data.title} | WI9AYAH PRO`;
 
@@ -380,6 +383,7 @@ export function renderStaticPage(opts: {
     <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
     <nav aria-label="${navLabels.home}">
       <a href="/" data-nav="/">${navLabels.home}</a>
+      <a href="/tools" data-nav="/tools">${navLabels.tools}</a>
       <a href="/about" data-nav="/about"${page === 'about' ? ' class="nav-home"' : ''}>${navLabels.about}</a>
       <a href="/faq" data-nav="/faq"${page === 'faq' ? ' class="nav-home"' : ''}>${navLabels.faq}</a>
       <a href="/privacy" data-nav="/privacy"${page === 'privacy' ? ' class="nav-home"' : ''}>${navLabels.privacy}</a>
@@ -391,16 +395,17 @@ export function renderStaticPage(opts: {
     </div>
   </div></header>
   <main class="wrap static-main" id="sp-body"></main>
-  <footer><div class="wrap footer-inner">
+  <footer class="site-footer-dark"><div class="footer-dark-bottom"><div class="wrap footer-bottom-inner">
     <span>${navLabels.footer}</span>
     <div class="footer-links">
+      <a href="/tools" data-nav="/tools">${navLabels.tools}</a>
       <a href="/about" data-nav="/about">${navLabels.about}</a>
       <a href="/faq" data-nav="/faq">${navLabels.faq}</a>
       <a href="/privacy" data-nav="/privacy">${navLabels.privacy}</a>
       <a href="/terms" data-nav="/terms">${navLabels.terms}</a>
     </div>
-    <a href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a>
-  </div></footer>`;
+    <a class="footer-mail-dark" href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a>
+  </div></div></footer>`;
 
   const body = root.querySelector<HTMLElement>('#sp-body')!;
   const article = document.createElement('article');

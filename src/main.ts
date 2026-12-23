@@ -3,116 +3,238 @@ import { clearAccountPolling, renderAccount } from './account';
 import { clearAdminPolling, renderAdmin } from './admin';
 import { mountBottomNav, unmountBottomNav } from './nav';
 import { renderStaticPage, type StaticPageId } from './pages';
+import { renderToolsPage } from './tools';
 import {
+  ALLOWED_FILE_ACCEPT,
   ApiError,
   formatBytes,
   getApiErrorMessage,
+  isImageFile,
   lookupRequest,
   submitAdditionFlow,
   submitRequestFlow,
+  submitThesisInquiry,
   validateSelectedFiles,
+  type CitationStyle,
+  type DocType,
+  type FontChoice,
+  type FormattingPrefs,
   type Language,
-  type SubmitResult
+  type LineSpacing,
+  type SubmitResult,
+  type ThesisDegree
 } from './api';
 import { supabase } from './supabase';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+const INSTALL_DISMISSED_KEY = 'wi9ayah_pwa_banner_dismissed';
 
 let language: Language = 'ar';
 let step = 0;
 let mode: 'request' | 'addition' = 'request';
 let activeTrackingCode = '';
-let draft = { text: '', website: '', files: [] as File[] };
+let draft = {
+  text: '',
+  website: '',
+  files: [] as File[],
+  prefs: {
+    docType: 'university_research' as DocType,
+    citationStyle: 'none' as CitationStyle,
+    fontChoice: 'default' as FontChoice,
+    lineSpacing: 'default' as LineSpacing,
+    formattingNotes: ''
+  }
+};
 let submitting = false;
 let currentAccessToken = '';
 let pendingAuthNotice = '';
 let pendingAccountTab: 'requests' | 'support' | 'profile' = 'requests';
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+let installBannerDismissed = false;
+
+try {
+  installBannerDismissed = localStorage.getItem(INSTALL_DISMISSED_KEY) === '1';
+} catch { /* ignore */ }
 
 const copy = {
   ar: {
-    brand: 'وقاية للخدمات الأكاديمية',
+    brand: 'وقاية لتنسيق الأبحاث وتجهيز المذكرات',
     home: 'الرئيسية',
     services: 'الخدمات',
+    tools: 'الأدوات',
     process: 'كيف نعمل',
     track: 'تتبع ملفاتي',
     signIn: 'تسجيل الدخول',
     myAccount: 'حسابي',
     start: 'ابدأ طلبك مجاناً',
-    startShort: 'ابدأ طلبك',
-    eyebrow: 'متاح الآن · تنسيق مجاني للطلبة',
+    startShort: 'ابدأ الآن',
+    eyebrow: 'متاح الآن · تنسيق مجاني + تجهيز المذكرات',
     title1: 'عملك الأكاديمي،',
     title2: 'بصورة أكثر احترافية.',
-    intro: 'نساعدك في تنسيق مستنداتك وإعداد أعمالك الأكاديمية بإشراف نخبة من الأساتذة والباحثين المتخصصين في مصر — بواجهة بسيطة واستلام مباشر داخل حسابك.',
-    trust1: 'مجاني بالكامل للطلبة',
-    trust2: 'دخول فوري بلا تفعيل بريد',
+    intro: 'نساعد الطلبة والباحثين في تنسيق الأبحاث والمستندات مجاناً خلال 24 ساعة مع خط زمني وتتبع مباشر، كما نقدم خدمة تجهيز مذكرات الليسانس والماستر والدكتوراه عبر فريق أكاديمي متخصص.',
+    heroThesisBtn: 'تجهيز مذكرة (مدفوع)',
+    trust1: 'تنسيق مجاني للطلبة',
+    trust2: 'دعم الصور المرجعية PNG/JPG',
     trust3: 'حذف تلقائي للملفات بعد 48 ساعة',
     chip1Title: 'صيغ مدعومة',
-    chip1Sub: 'PDF · DOC · DOCX',
+    chip1Sub: 'PDF · DOC · DOCX · IMG',
     chip2Title: 'تسليم سريع',
     chip2Sub: 'حتى 24 ساعة',
-    chip3Title: 'دعم مباشر',
-    chip3Sub: 'داخل حسابك',
-    qaNew: 'طلب جديد',
-    qaTrack: 'تتبع ملف',
+    qaNew: 'تنسيق مجاني',
+    qaThesis: 'تجهيز مذكرة',
+    qaTools: 'أدوات مجانية',
+    qaTrack: 'تتبع طلب',
     qaSupport: 'الدعم',
-    qaFaq: 'الأسئلة',
     free: 'التنسيق المجاني للطلبة',
-    freeDesc: 'أرسل نصك أو ملفاتك لننسّقها لك بدقة وتستلم العمل المنجز داخل حسابك مباشرة.',
+    freeDesc: 'أرسل ملفاتك أو نصك واختر تفضيلات التنسيق والتوثيق لتستلم العمل المنجز داخل حسابك مع إمكانية التقييم وطلب تعديل بسيط.',
     freePoints: [
-      'دعم PDF وDOC وDOCX أو النص الملصق',
-      'استلام العمل المنسّق مع ملاحظة الفريق',
-      'إضافة ملفات جديدة للدمج (انتظار حتى 24 ساعة)',
-      'محادثة دعم مباشر داخل حسابك'
+      'دعم PDF وDOC وDOCX وصور مرجعية PNG وJPG وWebP',
+      'اختيار نوع المستند ونظام التوثيق والخط والتباعد',
+      'خط زمني مرئي وعدّاد تنازلي للحذف (48 ساعة)',
+      'تقييم بعد التسليم وإمكانية طلب تعديل بسيط واحد'
     ],
-    paid: 'الخدمات المتقدمة المدفوعة',
-    paidDesc: 'تجهيز مذكرات الماجستير والخدمات البحثية المتقدمة بمواعيد وتفاصيل واضحة.',
+    paid: 'تجهيز المذكرات والرسائل',
+    paidDesc: 'خدمة متقدمة مدفوعة لطلبة الليسانس والماستر والدكتوراه — أرسل موضوعك ورقم واتساب وسيتواصل معك فريقنا قريباً بالخطة والموعد.',
     paidPoints: [
-      'تجهيز وتنسيق رسائل الماجستير والدكتوراه',
-      'مراجعة منهجية وفنية مخصصة للباحثين',
-      'جدول تسليم وتواصل مخصّص لكل مشروع'
+      'ليسانس / بكالوريوس، ماستر / ماجستير، ودكتوراه',
+      'مرافقة منهجية وفنية وإعداد خطة وفصول البحث',
+      'تواصل سريع ومباشر عبر واتساب لتأكيد التفاصيل'
     ],
-    comingSoon: 'قريباً',
+    paidCta: 'اطلب تجهيز مذكرتك الآن',
+    paidTag: 'متاح للطلب',
+    freeTag: 'مجاني بالكامل',
     time: 'خلال 24 ساعة',
-    timeDesc: 'المدة المستهدفة للتسليم وقد يصلك قبلها',
-    location: 'مصر · فريق أكاديمي',
-    locationDesc: 'أساتذة وباحثون متخصصون لمساندتك',
-    privacyFact: 'خصوصية وحذف 48 ساعة',
-    privacyFactDesc: 'تخزين خاص مشفّر وحذف تلقائي للملفات',
-    servicesTitle: 'خدمات تناسب احتياجك',
-    servicesIntro: 'المتاح حالياً هو التنسيق المجاني للطلبة. الخدمات المتقدمة ستتوفر قريباً.',
+    timeDesc: 'المدة المستهدفة للتسليم المجاني',
+    privacyFact: 'حذف تلقائي 48 ساعة',
+    privacyFactDesc: 'تخزين خاص مشفّر بعدّاد تنازلي مباشر',
+    supportFact: 'دعم وإشعارات فورية',
+    supportFactDesc: 'محادثة داخل حسابك + إشعارات التطبيق',
+    toolsFact: 'أدوات أكاديمية مجانية',
+    toolsFactDesc: 'حاسبة كلمات ومولّد مراجع APA/MLA/Chicago',
+    servicesTitle: 'خدمات تناسب مرحلتك الدراسية',
+    servicesIntro: 'ابدأ بالتنسيق المجاني فوراً، أو احجز استشارة تجهيز مذكرتك الجامعية مع فريقنا المتخصص.',
     requestFree: 'اطلب التنسيق المجاني الآن',
-    freeTag: 'متاح الآن',
-    paidTag: 'قريباً',
-    processTitle: 'كيف نعمل',
-    processIntro: 'ثلاث خطوات واضحة من إنشاء الحساب حتى استلام ملفك المنسّق.',
+    baKicker: 'معاينة الفرق / BEFORE & AFTER',
+    baTitle: 'كيف نحول مسودتك إلى مستند جامعي منسّق؟',
+    baIntro: 'توحيد الخطوط والهوامش والعناوين والتوثيق العلمي يرفع وضوح بحثك ويترك انطباعاً أكاديمياً ممتازاً.',
+    baBeforeLabel: 'قبل التنسيق',
+    baAfterLabel: 'بعد تنسيق وقاية برو',
+    baBeforeLines: [
+      'عنوان البحث بخط غير موحد...',
+      'فقرة متداخلة دون تباعد أسطر واضح أو هوامش منتظمة، ومصادر غير مرتبة في نهاية الصفحة.',
+      'صورة تعليمات الأستاذ مرفقة يدوياً'
+    ],
+    baAfterTitle: 'الفصل الأول: الإطار المنهجي للدراسة',
+    baAfterBody: 'فقرات متزنة بخط أكاديمي موحد وتباعد 1.5، مع ترقيم واضح للعناوين وتوثيق منظم للمراجع.',
+    baAfterRef: '(الخطيب، 2025، ص. 14)',
+    baAfterFooter: 'صفحة 1 · APA 7',
+    processTitle: 'كيف نعمل في 3 خطوات',
+    processIntro: 'من رفع ملفاتك وصور التعليمات حتى استلام المستند المنجز وتقييمه.',
     p1: 'أنشئ حسابك فوراً',
-    p1d: 'ارفع صورة شخصية يظهر فيها الوجه ثم أدخل اسمك وبريدك وكلمة المرور دون تفعيل بريد.',
-    p2: 'ارفع ملفاتك أو نصك',
-    p2d: 'أرفق PDF أو DOC أو DOCX أو الصق النص، ويمكنك إضافة ملفات جديدة للدمج لاحقاً.',
-    p3: 'استلم وتواصل مباشرة',
-    p3d: 'استلم ملفك الجاهز داخل حسابك وتواصل مع فريق الدعم في أي وقت.',
+    p1d: 'ارفع صورة شخصية يظهر فيها الوجه ثم أدخل بياناتك للدخول الفوري بلا تفعيل بريد.',
+    p2: 'ارفع الملفات وحدد التفضيلات',
+    p2d: 'أرفق مستنداتك وصورك المرجعية واختر نوع المستند والتوثيق والخط والتباعد.',
+    p3: 'تابع واستلم وقيّم',
+    p3d: 'راقب الخط الزمني وعدّاد 48 ساعة، استلم ملفك، وقيّم الخدمة أو اطلب تعديلاً بسيطاً.',
     trackTitle: 'تتبع ملفاتي',
     trackDesc: 'أدخل رقم التتبع لعرض الحالة السريعة فوراً، أو افتح حسابك لإضافة ملفات واستلام العمل.',
     trackPlaceholder: 'WIQ-XXXXXX',
     lookup: 'عرض الحالة',
     lookingUp: 'جارٍ البحث...',
     openAccount: 'فتح حسابي لإدارة الطلب',
+    toolsBandKicker: 'أدوات مجانية للطلبة / FREE TOOLS',
+    toolsBandTitle: 'احسب صفحات بحثك وأنشئ مراجعك في ثوانٍ',
+    toolsBandDesc: 'استخدم حاسبة الكلمات والصفحات ومولّد المراجع العلمية (APA 7 · MLA 9 · Chicago) مجاناً بدون تسجيل.',
+    toolsBandBtn: 'افتح الأدوات المجانية',
+    faqTitle: 'أسئلة شائعة سريعة',
+    faqMore: 'عرض كل الأسئلة الشائعة',
+    miniFaq: [
+      {
+        q: 'هل التنسيق المجاني يشمل الصور المرجعية؟',
+        a: 'نعم، يمكنك إرفاق صور تعليمات الأستاذ أو الصفحات المرجعية بصيغ PNG وJPG وWebP بجانب PDF وDOC وDOCX.'
+      },
+      {
+        q: 'كيف أطلب خدمة تجهيز المذكرات المدفوعة؟',
+        a: 'اضغط «تجهيز مذكرة (مدفوع)»، أدخل الاسم واللقب ورقم واتساب والدرجة العلمية (ليسانس/ماستر/دكتوراه) وموضوع البحث، وسيتواصل معك فريقنا قريباً.'
+      },
+      {
+        q: 'هل يمكنني طلب تعديل بعد استلام الملف؟',
+        a: 'نعم، بعد التسليم يظهر لك خيار التقييم بالنجوم وطلب تعديل بسيط واحد مرتبط بنفس الطلب مباشرة داخل حسابك.'
+      }
+    ],
+    pwaBannerTitle: 'ثبّت تطبيق وقاية برو على جهازك',
+    pwaBannerDesc: 'وصول أسرع كالتطبيق مع إشعارات فورية عند تسليم ملفك أو رد الدعم.',
+    pwaInstallBtn: 'تثبيت التطبيق',
+    pwaDismissBtn: 'لاحقاً',
+    pwaIosHint: 'على iPhone/Safari: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية».',
     ctaBandKicker: 'ابدأ في أقل من دقيقة',
-    ctaBandTitle: 'حسابك يجمع طلباتك وملفاتك ودعمك في مكان واحد',
-    ctaBandDesc: 'استلام العمل المنجز، إضافة ملفات جديدة للدمج، ومحادثة مباشرة مع الفريق — كل ذلك من الهاتف أو الحاسوب.',
-    ctaBandBtn: 'أنشئ حسابك الآن',
+    ctaBandTitle: 'كل طلباتك وملفاتك وأدواتك الأكاديمية في منصة واحدة',
+    ctaBandDesc: 'تنسيق مجاني منظم، تجهيز مذكرات باحتراف، ودعم مباشر من الهاتف أو الحاسوب.',
+    ctaBandBtn: 'أنشئ حسابك المجاني',
     ctaBandBtnLogged: 'افتح حسابي',
-    footerTagline: 'منصة وقاية للخدمات الأكاديمية وتنسيق المستندات للطلبة والباحثين في مصر.',
-    footerNavTitle: 'روابط مهمة',
+    footerTagline: 'منصة وقاية برو للخدمات الأكاديمية وتنسيق الأبحاث وتجهيز المذكرات للطلبة والباحثين.',
+    footerServicesTitle: 'خدماتنا',
+    footerLinksTitle: 'روابط مهمة',
     footerContactTitle: 'التواصل الرسمي',
-    footer: 'من تطوير وقاية | Developed by WI9AYAH',
+    footerCopyEmail: 'نسخ البريد',
+    footerEmailCopied: 'تم نسخ البريد!',
+    footerTrust1: 'حذف تلقائي بعد 48 ساعة',
+    footerTrust2: 'تخزين خاص مشفّر',
+    footerTrust3: 'دعم مباشر داخل الحساب',
+    footerInstall: 'تثبيت كتطبيق (PWA)',
+    footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
+    footerCopyright: '© 2026 WI9AYAH PRO · جميع الحقوق محفوظة',
+    location: 'مصر · فريق أكاديمي',
     retentionNote: 'تُحذف ملفات الطلبات والملفات المسلّمة تلقائياً بعد 48 ساعة. حسابك يبقى محفوظاً.',
     step: 'الخطوة',
     of: 'من',
-    upload: 'اختر ملفاً أو عدة ملفات',
-    formats: 'PDF أو DOC أو DOCX · حتى 10 ميجابايت للملف (18 ميجابايت إجمالي)',
+    upload: 'اختر ملفات أو صوراً مرجعية',
+    formats: 'PDF · DOC · DOCX · PNG · JPG · WebP (حتى 10 ميجابايت للملف · 18 ميجابايت إجمالي)',
     paste: 'أو الصق النص هنا',
+    prefsTitle: 'تفضيلات التنسيق (اختيارية)',
+    prefsSub: 'اختيار تفضيلاتك يقلل الاستفسارات ويسرّع إنجاز ملفك بالصورة التي يطلبها أستاذك.',
+    docTypeLabel: 'نوع المستند',
+    citationLabel: 'نظام التوثيق',
+    fontLabel: 'نوع الخط المفضل',
+    spacingLabel: 'تباعد الأسطر',
+    notesLabel: 'ملاحظات أو تعليمات إضافية للفريق',
+    notesPlaceholder: 'مثال: حجم العناوين، إضافة غلاف جامعي، هوامش معينة...',
+    docTypes: {
+      university_research: 'بحث جامعي',
+      report: 'تقرير أكاديمي',
+      thesis_plan: 'خطة رسالة',
+      graduation_thesis: 'مذكرة تخرج',
+      other: 'مستند آخر'
+    },
+    citations: {
+      none: 'بدون توثيق محدد',
+      apa: 'APA 7',
+      mla: 'MLA 9',
+      chicago: 'Chicago',
+      harvard: 'Harvard'
+    },
+    fonts: {
+      default: 'خط قياسي مناسب',
+      traditional_arabic: 'Traditional Arabic',
+      amiri: 'Amiri (أميري)',
+      cairo: 'Cairo (كايرو)',
+      times_new_roman: 'Times New Roman',
+      arial: 'Arial'
+    },
+    spacings: {
+      default: 'قياسي',
+      '1.0': 'مفرد (1.0)',
+      '1.15': '1.15',
+      '1.5': '1.5 (موصى به)',
+      '2.0': 'مزدوج (2.0)'
+    },
     service: 'الخدمة المختارة',
-    freeOption: 'تنسيق مجاني للطلبة (الخدمة المتاحة حالياً)',
-    paidSoonNote: 'الخدمات المتقدمة المدفوعة: قريباً.',
+    freeOption: 'تنسيق مجاني للطلبة (مجاني 100%)',
+    freeSummaryHint: 'سيُحفظ طلبك وتفضيلاتك داخل حسابك مع خط زمني وعدّاد حذف 48 ساعة.',
     consent: 'أفهم وأوافق على أن ملفات الطلبات والملفات المسلّمة تُحذف خلال 48 ساعة.',
     next: 'التالي',
     back: 'السابق',
@@ -122,22 +244,22 @@ const copy = {
     code: 'رقم التتبع',
     copy: 'نسخ الرقم',
     copied: 'تم النسخ',
-    deliveryFree: 'يمكنك متابعة حالة طلبك واستلام الملف المنجز والتواصل مع الدعم مباشرة من حسابك.',
+    deliveryFree: 'يمكنك متابعة الخط الزمني واستلام الملف المنجز والتقييم أو طلب تعديل بسيط من داخل حسابك.',
     goToAccount: 'الانتقال إلى طلباتي',
     done: 'تم',
-    needContent: 'أرفق ملفاً أو ألصق نصاً للمتابعة.',
+    needContent: 'أرفق ملفاً أو صورة أو ألصق نصاً للمتابعة.',
     notFound: 'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الاحتفاظ (48 ساعة) لم تنتهِ.',
     inProgress: 'قيد التنفيذ',
     waitingMerge: 'في انتظار الدمج (حتى 24 ساعة)',
     completed: 'جاهز للتسليم',
     cancelled: 'ملغى',
-    addTitle: 'إضافة ملفات أو نص للدمج',
+    addTitle: 'إضافة ملفات أو صور أو نص للدمج',
     addNotice: 'تدخل الإضافة الجديدة فترة انتظار دمج تصل إلى 24 ساعة.',
     addSend: 'إرسال الإضافة',
     added: 'تم إرسال الإضافة بنجاح',
     trackCode: 'رقم التتبع',
-    artLabel: 'مساحة عمل وقاية',
-    artCaption: 'استلام • تسليم • دعم مباشر',
+    artLabel: 'مساحة عمل وقاية برو',
+    artCaption: 'تنسيق • تتبع • دعم مباشر',
     remove: 'إزالة',
     processing: 'جارٍ إرسال طلبك',
     phases: ['تجهيز الطلب', 'رفع المرفقات بأمان', 'تأكيد الاستلام'],
@@ -151,94 +273,202 @@ const copy = {
     faq: 'الأسئلة الشائعة',
     privacy: 'سياسة الخصوصية',
     terms: 'الشروط والأحكام',
-    authGateNotice: 'لإرسال طلب تنسيق مجاني أو إضافة ملفات، يرجى تسجيل الدخول أو إنشاء حسابك فوراً (بدون تفعيل البريد).'
+    authGateNotice: 'لإرسال طلب تنسيق مجاني أو إضافة ملفات، يرجى تسجيل الدخول أو إنشاء حسابك فوراً (بدون تفعيل البريد).',
+    // Thesis Modal Copy
+    thesisKicker: 'خدمة متقدمة مدفوعة',
+    thesisTitle: 'طلب تجهيز مذكرة أو رسالة',
+    thesisSub: 'أدخل بياناتك وموضوعك وسيتواصل معك فريقنا عبر واتساب لمناقشة الخطة والمدة والسعر المناسب.',
+    thesisFirst: 'الاسم',
+    thesisLast: 'اللقب',
+    thesisWhatsapp: 'رقم واتساب (مع رمز الدولة)',
+    thesisDegree: 'الدرجة العلمية',
+    degBachelor: 'ليسانس',
+    degMaster: 'ماستر',
+    degPhd: 'دكتوراه',
+    thesisTopic: 'موضوع المذكرة أو عنوان البحث',
+    thesisTopicPlaceholder: 'مثال: أثر التحول الرقمي على جودة الخدمات الجامعية...',
+    thesisNotes: 'ملاحظات إضافية (اختياري)',
+    thesisNotesPlaceholder: 'التخصص، الجامعة، الموعد المقترح...',
+    thesisSend: 'إرسال الطلب',
+    thesisSending: 'جارٍ إرسال طلبك...',
+    thesisSuccessTitle: 'سيتم التواصل معك قريباً من قبل فريقنا',
+    thesisSuccessDesc: 'تم استلام طلب تجهيز المذكرة بنجاح. سيتواصل معك فريقنا عبر واتساب خلال أقرب وقت.',
+    thesisRefLabel: 'رقم مرجع الطلب'
   },
   en: {
-    brand: 'WI9AYAH Academic Services',
+    brand: 'Academic Formatting & Thesis Services',
     home: 'Home',
     services: 'Services',
+    tools: 'Tools',
     process: 'How it works',
     track: 'Track my files',
     signIn: 'Sign in',
     myAccount: 'My account',
     start: 'Start free request',
-    startShort: 'Start request',
-    eyebrow: 'Available now · Free student formatting',
+    startShort: 'Start now',
+    eyebrow: 'Live now · Free formatting + Thesis prep',
     title1: 'Your academic work,',
     title2: 'professionally presented.',
-    intro: 'We format documents and prepare academic work with a dedicated team of specialist professors and researchers in Egypt — simple, app-like, and delivered straight to your account.',
-    trust1: 'Free for students',
-    trust2: 'Instant signup · no email verify',
+    intro: 'We format research papers and student documents for free within 24 hours with visual tracking, and offer dedicated thesis preparation for Bachelor, Master, and PhD students.',
+    heroThesisBtn: 'Thesis prep (paid)',
+    trust1: 'Free formatting for students',
+    trust2: 'Reference images PNG/JPG',
     trust3: 'Auto-deleted after 48h',
     chip1Title: 'Formats',
-    chip1Sub: 'PDF · DOC · DOCX',
+    chip1Sub: 'PDF · DOC · DOCX · IMG',
     chip2Title: 'Turnaround',
     chip2Sub: 'Up to 24h',
-    chip3Title: 'Support',
-    chip3Sub: 'Live in account',
-    qaNew: 'New request',
-    qaTrack: 'Track file',
+    qaNew: 'Free format',
+    qaThesis: 'Thesis prep',
+    qaTools: 'Free tools',
+    qaTrack: 'Track',
     qaSupport: 'Support',
-    qaFaq: 'FAQ',
     free: 'Free student formatting',
-    freeDesc: 'Send your text or documents and receive clean, formatted work directly inside your account.',
+    freeDesc: 'Upload files or text, pick formatting and citation preferences, receive finished work in your account, and rate or request one minor revision.',
     freePoints: [
-      'PDF, DOC, DOCX upload or pasted text',
-      'Receive finished files with team notes',
-      'Add files later to merge (up to 24h wait)',
-      'Direct support chat inside your account'
+      'PDF, DOC, DOCX plus reference images (PNG, JPG, WebP)',
+      'Choose document type, citation style, font & spacing',
+      'Visual timeline & live 48-hour deletion countdown',
+      'Post-delivery star rating & 1 minor revision request'
     ],
-    paid: 'Paid advanced services',
-    paidDesc: 'Master’s thesis preparation and advanced research services with agreed schedules.',
+    paid: 'Thesis & dissertation prep',
+    paidDesc: 'Paid advanced service for Bachelor, Master, and PhD students — share your topic and WhatsApp number and our team will contact you soon.',
     paidPoints: [
-      'Master’s & postgraduate thesis preparation',
-      'Dedicated academic formatting & review',
-      'Clear timelines agreed before work begins'
+      'Bachelor, Master, and PhD research support',
+      'Structured outline, formatting & academic guidance',
+      'Fast WhatsApp coordination to confirm scope & schedule'
     ],
-    comingSoon: 'Coming soon',
+    paidCta: 'Request thesis preparation',
+    paidTag: 'Open for inquiry',
+    freeTag: '100% Free',
     time: 'Within 24 hours',
-    timeDesc: 'Target turnaround — often delivered sooner',
-    location: 'Egypt · Academic team',
-    locationDesc: 'Specialist professors and researchers',
-    privacyFact: '48h privacy protection',
-    privacyFactDesc: 'Private storage and automatic file deletion',
-    servicesTitle: 'Services for your needs',
-    servicesIntro: 'Free student formatting is live today. Advanced paid services are coming soon.',
+    timeDesc: 'Target turnaround for free requests',
+    privacyFact: '48h auto-deletion',
+    privacyFactDesc: 'Private storage with live countdown timer',
+    supportFact: 'Live support & push',
+    supportFactDesc: 'Direct chat + installable app alerts',
+    toolsFact: 'Free research tools',
+    toolsFactDesc: 'Word counter & APA/MLA/Chicago generator',
+    servicesTitle: 'Services for every academic stage',
+    servicesIntro: 'Start with free formatting today or submit a thesis preparation inquiry with our team.',
     requestFree: 'Request free formatting',
-    freeTag: 'Live now',
-    paidTag: 'Coming soon',
-    processTitle: 'How it works',
-    processIntro: 'Three clear steps from account creation to receiving your formatted work.',
+    baKicker: 'BEFORE & AFTER',
+    baTitle: 'From rough draft to submission-ready document',
+    baIntro: 'Unified typography, spacing, headings, and citations make your research effortless to read and evaluate.',
+    baBeforeLabel: 'Before formatting',
+    baAfterLabel: 'After WI9AYAH PRO',
+    baBeforeLines: [
+      'Inconsistent heading fonts...',
+      'Crowded paragraph without clear line spacing, misaligned margins, and unformatted references at the bottom.',
+      'Professor instructions photo attached manually'
+    ],
+    baAfterTitle: 'Chapter 1: Research Methodology',
+    baAfterBody: 'Balanced paragraphs with unified academic font, 1.5 line spacing, crisp hierarchy, and properly styled citations.',
+    baAfterRef: '(Al-Khatib, 2025, p. 14)',
+    baAfterFooter: 'Page 1 · APA 7',
+    processTitle: 'How it works in 3 steps',
+    processIntro: 'From uploading drafts and instruction photos to downloading and rating your finished work.',
     p1: 'Create your account',
-    p1d: 'Upload a face-visible photo, then enter your name, email, and password — instant access.',
-    p2: 'Upload files or text',
-    p2d: 'Attach PDF, DOC, or DOCX or paste text, and add extra files to merge anytime.',
-    p3: 'Receive & chat directly',
-    p3d: 'Download finished work in your account and message our support team directly.',
+    p1d: 'Upload a face-visible photo and enter your details for instant signup without email confirmation.',
+    p2: 'Upload files & preferences',
+    p2d: 'Attach documents and reference images, then choose doc type, citation style, font, and spacing.',
+    p3: 'Track, receive & rate',
+    p3d: 'Follow the visual timeline & 48h countdown, download work, and rate or request one minor edit.',
     trackTitle: 'Track my files',
     trackDesc: 'Enter your tracking number for an instant status check, or open your account to manage files.',
     trackPlaceholder: 'WIQ-XXXXXX',
     lookup: 'Check status',
     lookingUp: 'Checking...',
     openAccount: 'Open my account',
+    toolsBandKicker: 'FREE STUDENT TOOLS',
+    toolsBandTitle: 'Count pages & generate citations in seconds',
+    toolsBandDesc: 'Use our word/page counter and APA 7 / MLA 9 / Chicago citation generator for free — zero login needed.',
+    toolsBandBtn: 'Open free tools',
+    faqTitle: 'Quick answers',
+    faqMore: 'View all FAQ',
+    miniFaq: [
+      {
+        q: 'Can I attach reference photos?',
+        a: 'Yes. Upload PNG, JPG, or WebP photos of professor guidelines alongside PDF, DOC, and DOCX files.'
+      },
+      {
+        q: 'How do I request paid thesis preparation?',
+        a: 'Click "Thesis prep (paid)", fill in your name, WhatsApp number, degree (Bachelor/Master/PhD), and topic — our team will contact you soon.'
+      },
+      {
+        q: 'Can I request a minor edit after delivery?',
+        a: 'Yes. Delivered requests include a star rating and one minor revision request directly inside your account.'
+      }
+    ],
+    pwaBannerTitle: 'Install WI9AYAH PRO as an app',
+    pwaBannerDesc: 'Faster access on your phone plus push alerts when files arrive or support replies.',
+    pwaInstallBtn: 'Install app',
+    pwaDismissBtn: 'Later',
+    pwaIosHint: 'On iPhone/Safari: tap Share, then "Add to Home Screen".',
     ctaBandKicker: 'Ready in under a minute',
-    ctaBandTitle: 'All your requests, files, and support in one place',
-    ctaBandDesc: 'Receive finished work, merge additions, and chat directly with our team — built for mobile and desktop.',
-    ctaBandBtn: 'Create account now',
+    ctaBandTitle: 'Requests, thesis inquiries, and free tools in one place',
+    ctaBandDesc: 'Free organized formatting, paid thesis support, and direct communication on phone or desktop.',
+    ctaBandBtn: 'Create free account',
     ctaBandBtnLogged: 'Open my account',
-    footerTagline: 'Academic document formatting and services for students and researchers in Egypt.',
-    footerNavTitle: 'Quick links',
+    footerTagline: 'Academic formatting, research tools, and thesis preparation services for students and researchers.',
+    footerServicesTitle: 'Services',
+    footerLinksTitle: 'Quick links',
     footerContactTitle: 'Official contact',
-    footer: 'من تطوير وقاية | Developed by WI9AYAH',
+    footerCopyEmail: 'Copy email',
+    footerEmailCopied: 'Email copied!',
+    footerTrust1: '48h auto-deletion',
+    footerTrust2: 'Private encrypted storage',
+    footerTrust3: 'Direct account support',
+    footerInstall: 'Install app (PWA)',
+    footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
+    footerCopyright: '© 2026 WI9AYAH PRO · All rights reserved',
+    location: 'Egypt · Academic team',
     retentionNote: 'Request and delivered files are auto-deleted after 48 hours. Your account stays active.',
     step: 'Step',
     of: 'of',
-    upload: 'Choose a file or files',
-    formats: 'PDF, DOC or DOCX · Up to 10 MB per file (18 MB total)',
+    upload: 'Choose files or reference images',
+    formats: 'PDF · DOC · DOCX · PNG · JPG · WebP (up to 10 MB/file · 18 MB total)',
     paste: 'Or paste your text here',
+    prefsTitle: 'Formatting preferences (optional)',
+    prefsSub: 'Sharing preferences reduces back-and-forth and helps us format accurately on the first try.',
+    docTypeLabel: 'Document type',
+    citationLabel: 'Citation style',
+    fontLabel: 'Preferred font',
+    spacingLabel: 'Line spacing',
+    notesLabel: 'Extra notes or instructions',
+    notesPlaceholder: 'e.g. Heading sizes, cover page, custom margins...',
+    docTypes: {
+      university_research: 'University research',
+      report: 'Academic report',
+      thesis_plan: 'Thesis proposal',
+      graduation_thesis: 'Graduation thesis',
+      other: 'Other document'
+    },
+    citations: {
+      none: 'No specific style',
+      apa: 'APA 7',
+      mla: 'MLA 9',
+      chicago: 'Chicago',
+      harvard: 'Harvard'
+    },
+    fonts: {
+      default: 'Standard default',
+      traditional_arabic: 'Traditional Arabic',
+      amiri: 'Amiri',
+      cairo: 'Cairo',
+      times_new_roman: 'Times New Roman',
+      arial: 'Arial'
+    },
+    spacings: {
+      default: 'Default',
+      '1.0': 'Single (1.0)',
+      '1.15': '1.15',
+      '1.5': '1.5 (Recommended)',
+      '2.0': 'Double (2.0)'
+    },
     service: 'Selected service',
-    freeOption: 'Free student formatting (currently available)',
-    paidSoonNote: 'Paid advanced services: Coming soon.',
+    freeOption: 'Free student formatting (100% Free)',
+    freeSummaryHint: 'Track progress with a live timeline and 48-hour deletion countdown inside your account.',
     consent: 'I understand and agree that request and delivered files are deleted within 48 hours.',
     next: 'Next',
     back: 'Previous',
@@ -248,22 +478,22 @@ const copy = {
     code: 'Tracking number',
     copy: 'Copy number',
     copied: 'Copied',
-    deliveryFree: 'Track your request, download completed work, and message support directly from your account.',
+    deliveryFree: 'Follow the timeline, download finished work, and rate or request one minor edit inside your account.',
     goToAccount: 'Go to my requests',
     done: 'Done',
-    needContent: 'Attach a file or paste text to continue.',
+    needContent: 'Attach a file, reference image, or paste text to continue.',
     notFound: 'No active request was found with that number. Check the code or note that 48-hour retention may have expired.',
     inProgress: 'In progress',
     waitingMerge: 'Waiting to merge (up to 24h)',
     completed: 'Ready / Delivered',
     cancelled: 'Cancelled',
-    addTitle: 'Add files or text to merge',
+    addTitle: 'Add files, images, or text to merge',
     addNotice: 'A new addition enters a merge waiting period of up to 24 hours.',
     addSend: 'Submit addition',
     added: 'Addition submitted successfully',
     trackCode: 'Tracking number',
-    artLabel: 'WI9AYAH Workspace',
-    artCaption: 'Receive · Deliver · Support',
+    artLabel: 'WI9AYAH PRO Workspace',
+    artCaption: 'Format · Track · Support',
     remove: 'Remove',
     processing: 'Submitting your request',
     phases: ['Preparing request', 'Uploading files securely', 'Confirming receipt'],
@@ -277,7 +507,26 @@ const copy = {
     faq: 'FAQ',
     privacy: 'Privacy policy',
     terms: 'Terms',
-    authGateNotice: 'Please sign in or create an account (no email confirmation needed) before submitting a request.'
+    authGateNotice: 'Please sign in or create an account (no email confirmation needed) before submitting a request.',
+    thesisKicker: 'Paid advanced service',
+    thesisTitle: 'Thesis & dissertation inquiry',
+    thesisSub: 'Share your topic and WhatsApp number — our team will contact you to confirm the plan, schedule, and quote.',
+    thesisFirst: 'First name',
+    thesisLast: 'Last name',
+    thesisWhatsapp: 'WhatsApp number (with country code)',
+    thesisDegree: 'Degree level',
+    degBachelor: 'Bachelor',
+    degMaster: 'Master',
+    degPhd: 'PhD',
+    thesisTopic: 'Thesis topic / working title',
+    thesisTopicPlaceholder: 'e.g. Impact of digital transformation on higher education...',
+    thesisNotes: 'Extra notes (optional)',
+    thesisNotesPlaceholder: 'Field, university, preferred timeline...',
+    thesisSend: 'Submit inquiry',
+    thesisSending: 'Submitting inquiry...',
+    thesisSuccessTitle: 'Our team will contact you soon',
+    thesisSuccessDesc: 'We received your thesis preparation inquiry. Expect a WhatsApp message from our team shortly.',
+    thesisRefLabel: 'Reference code'
   }
 };
 
@@ -295,7 +544,12 @@ const iconPaths: Record<string, string> = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.4-1.2 1-1.2 1.8"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z"/>'
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z"/>',
+  cap: '<path d="m2 10 10-5 10 5-10 5z"/><path d="M6 12v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>',
+  tools: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2z"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 19h14"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  spark: '<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>'
 };
 
 function icon(name: string) {
@@ -303,6 +557,114 @@ function icon(name: string) {
 }
 
 const logo = `<img class="logo-mark" src="${import.meta.env.BASE_URL}wi9ayah-mark.svg" alt="" width="44" height="44"/>`;
+
+function isStandalone(): boolean {
+  return window.matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
+}
+
+function isIos(): boolean {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent);
+}
+
+function buildFooterHtml(t: typeof copy.ar): string {
+  const showInstall = !isStandalone();
+  return `<footer class="site-footer-dark">
+    <div class="wrap footer-dark-grid">
+      <div class="footer-brand-col">
+        <a class="brand footer-brand-link" href="/" data-nav="/">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">WI9AYAH PRO</small></span></a>
+        <p class="footer-tagline-dark">${t.footerTagline}</p>
+        <div class="footer-badges-row">
+          <span class="footer-pill">${icon('pin')} ${t.location}</span>
+          ${showInstall ? `<button type="button" class="footer-install-btn" id="footer-install">${icon('download')} ${t.footerInstall}</button>` : ''}
+        </div>
+        <p class="footer-ios-note hidden" id="footer-ios-note">${t.pwaIosHint}</p>
+      </div>
+
+      <div class="footer-dark-col">
+        <h3>${t.footerServicesTitle}</h3>
+        <div class="footer-dark-links">
+          <button type="button" class="footer-link-btn" data-footer-free>${t.free}</button>
+          <button type="button" class="footer-link-btn" data-footer-thesis>${t.paid}</button>
+          <a href="/tools" data-nav="/tools">${t.toolsBandBtn}</a>
+          <a href="/account" data-nav="/account">${t.myAccount}</a>
+        </div>
+      </div>
+
+      <div class="footer-dark-col">
+        <h3>${t.footerLinksTitle}</h3>
+        <div class="footer-dark-links">
+          <a href="/about" data-nav="/about">${t.about}</a>
+          <a href="/faq" data-nav="/faq">${t.faq}</a>
+          <a href="/privacy" data-nav="/privacy">${t.privacy}</a>
+          <a href="/terms" data-nav="/terms">${t.terms}</a>
+        </div>
+      </div>
+
+      <div class="footer-dark-col">
+        <h3>${t.footerContactTitle}</h3>
+        <div class="footer-contact-box">
+          <a class="footer-mail-dark" href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a>
+          <button type="button" class="footer-copy-mail" id="footer-copy-mail">${icon('copy')} <span>${t.footerCopyEmail}</span></button>
+        </div>
+        <ul class="footer-trust-list">
+          <li>${icon('shield')} <span>${t.footerTrust1}</span></li>
+          <li>${icon('check')} <span>${t.footerTrust2}</span></li>
+          <li>${icon('chat')} <span>${t.footerTrust3}</span></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-dark-bottom">
+      <div class="wrap footer-bottom-inner">
+        <span>${t.footerCopyright}</span>
+        <span class="footer-credit-dark">${t.footerCredit}</span>
+        <button type="button" class="footer-lang-pill" id="footer-lang">${icon('globe')} ${language === 'ar' ? 'English' : 'العربية'}</button>
+      </div>
+    </div>
+  </footer>`;
+}
+
+function bindFooterEvents(scope: ParentNode) {
+  const t = copy[language];
+  scope.querySelectorAll<HTMLAnchorElement>('[data-nav]').forEach(a => {
+    if ((a as HTMLElement).dataset.boundNav) return;
+    (a as HTMLElement).dataset.boundNav = '1';
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      navigatePath(a.dataset.nav || '/');
+    });
+  });
+  scope.querySelector('[data-footer-free]')?.addEventListener('click', () => void beginRequestFlow());
+  scope.querySelector('[data-footer-thesis]')?.addEventListener('click', () => openThesisModal());
+  scope.querySelector('#footer-lang')?.addEventListener('click', () => {
+    language = language === 'ar' ? 'en' : 'ar';
+    render();
+  });
+  const copyMailBtn = scope.querySelector<HTMLButtonElement>('#footer-copy-mail');
+  copyMailBtn?.addEventListener('click', async () => {
+    const labelSpan = copyMailBtn.querySelector('span');
+    try {
+      await navigator.clipboard.writeText('support@wi9ayah.pro');
+      if (labelSpan) labelSpan.textContent = t.footerEmailCopied;
+    } catch {
+      if (labelSpan) labelSpan.textContent = 'support@wi9ayah.pro';
+    }
+    window.setTimeout(() => {
+      if (labelSpan) labelSpan.textContent = t.footerCopyEmail;
+    }, 2000);
+  });
+  const installBtn = scope.querySelector<HTMLButtonElement>('#footer-install');
+  const iosNote = scope.querySelector<HTMLElement>('#footer-ios-note');
+  installBtn?.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === 'accepted') deferredInstallPrompt = null;
+      render();
+    } else if (iosNote) {
+      iosNote.classList.remove('hidden');
+    }
+  });
+}
 
 function renderHeroArt(t: typeof copy.ar) {
   return `<div class="hero-visual" aria-hidden="true">
@@ -334,10 +696,13 @@ function renderHeroArt(t: typeof copy.ar) {
   </div>`;
 }
 
-function getRoute(): 'home' | 'account' | 'admin' | StaticPageId {
+type AppRoute = 'home' | 'account' | 'admin' | 'tools' | StaticPageId;
+
+function getRoute(): AppRoute {
   const path = location.pathname.replace(/\/+$/, '');
   if (path === '/admin' || location.hash === '#admin') return 'admin';
   if (path === '/account' || location.hash === '#account') return 'account';
+  if (path === '/tools' || location.hash === '#tools') return 'tools';
   if (path === '/about' || location.hash === '#about') return 'about';
   if (path === '/privacy' || location.hash === '#privacy') return 'privacy';
   if (path === '/terms' || location.hash === '#terms') return 'terms';
@@ -356,7 +721,7 @@ function navigatePath(target: string) {
   window.scrollTo(0, 0);
 }
 
-function navigate(route: 'home' | 'account' | 'admin') {
+function navigate(route: 'home' | 'account' | 'admin' | 'tools') {
   navigatePath(route === 'home' ? '/' : `/${route}`);
 }
 
@@ -371,18 +736,74 @@ function scrollToSection(sectionId: string) {
   });
 }
 
-function setRobotsMeta(noindex: boolean) {
-  let meta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
-  if (noindex) {
-    if (!meta) {
-      meta = document.createElement('meta');
-      meta.name = 'robots';
-      document.head.append(meta);
+function updateSeoMeta(route: AppRoute) {
+  const ar = language === 'ar';
+  const isPrivate = route === 'admin' || route === 'account';
+  let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+  if (isPrivate) {
+    if (!robots) {
+      robots = document.createElement('meta');
+      robots.name = 'robots';
+      document.head.append(robots);
     }
-    meta.content = 'noindex, nofollow';
-  } else if (meta) {
-    meta.remove();
+    robots.content = 'noindex, nofollow';
+  } else if (robots) {
+    robots.remove();
   }
+
+  const routeMeta: Record<AppRoute, { title: string; desc: string; path: string }> = {
+    home: {
+      title: ar ? 'WI9AYAH PRO | وقاية برو لتنسيق الأبحاث وتجهيز المذكرات' : 'WI9AYAH PRO | Academic Formatting & Thesis Prep',
+      desc: ar
+        ? 'خدمة تنسيق مجاني للأبحاث والملفات الأكاديمية مع صور مرجعية، أدوات توثيق مجانية APA/MLA/Chicago، وتجهيز مذكرات الليسانس والماستر والدكتوراه.'
+        : 'Free student document formatting with reference images, free APA/MLA/Chicago citation tools, and Bachelor/Master/PhD thesis preparation.',
+      path: '/'
+    },
+    tools: {
+      title: ar ? 'الأدوات الأكاديمية المجانية | WI9AYAH PRO' : 'Free Academic Tools | WI9AYAH PRO',
+      desc: ar
+        ? 'حاسبة الكلمات والصفحات ومولّد المراجع العلمية APA 7 وMLA 9 وChicago مجاناً للطلبة والباحثين.'
+        : 'Free word and page counter plus APA 7, MLA 9, and Chicago citation generator for students and researchers.',
+      path: '/tools'
+    },
+    about: {
+      title: ar ? 'من نحن | WI9AYAH PRO' : 'About Us | WI9AYAH PRO',
+      desc: ar ? 'تعرّف على فريق وقاية برو الأكاديمي في مصر ورسالتنا في دعم الطلبة والبحث العلمي.' : 'Meet the WI9AYAH PRO academic team supporting students and scientific research.',
+      path: '/about'
+    },
+    faq: {
+      title: ar ? 'الأسئلة الشائعة | WI9AYAH PRO' : 'FAQ | WI9AYAH PRO',
+      desc: ar ? 'إجابات سريعة عن التنسيق المجاني، الصور المرجعية، تجهيز المذكرات، والحذف التلقائي بعد 48 ساعة.' : 'Quick answers on free formatting, reference images, thesis preparation, and 48-hour deletion.',
+      path: '/faq'
+    },
+    privacy: {
+      title: ar ? 'سياسة الخصوصية | WI9AYAH PRO' : 'Privacy Policy | WI9AYAH PRO',
+      desc: ar ? 'كيف نحمي بيانات الطلبة والملفات وسياسة الحذف التلقائي خلال 48 ساعة.' : 'How student files and data are protected under our 48-hour retention policy.',
+      path: '/privacy'
+    },
+    terms: {
+      title: ar ? 'الشروط والأحكام | WI9AYAH PRO' : 'Terms of Service | WI9AYAH PRO',
+      desc: ar ? 'شروط استخدام منصة وقاية برو للخدمات الأكاديمية.' : 'Terms for using WI9AYAH PRO academic services.',
+      path: '/terms'
+    },
+    account: {
+      title: ar ? 'حسابي وطلباتي | WI9AYAH PRO' : 'My Account | WI9AYAH PRO',
+      desc: ar ? 'إدارة طلبات التنسيق واستلام الملفات والتواصل المباشر مع الدعم.' : 'Manage formatting requests, deliverables, and support chat.',
+      path: '/account'
+    },
+    admin: {
+      title: ar ? 'WI9AYAH PRO | إدارة طلبات الطلاب' : 'WI9AYAH PRO | Admin Dashboard',
+      desc: '',
+      path: '/admin'
+    }
+  };
+
+  const info = routeMeta[route];
+  document.title = info.title;
+  const descEl = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+  if (descEl && info.desc) descEl.content = info.desc;
+  const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (canonical) canonical.href = `https://www.wi9ayah.pro${info.path}`;
 }
 
 function formatDateTime(iso: string): string {
@@ -405,12 +826,12 @@ async function syncSessionToken() {
   currentAccessToken = data?.session?.access_token || '';
 }
 
-function ensureDialogMounted(): HTMLDialogElement {
-  let dialog = document.querySelector<HTMLDialogElement>('#wizard');
+function ensureDialogMounted(id = 'wizard', label = ''): HTMLDialogElement {
+  let dialog = document.querySelector<HTMLDialogElement>(`#${id}`);
   if (!dialog) {
     dialog = document.createElement('dialog');
-    dialog.id = 'wizard';
-    dialog.setAttribute('aria-label', copy[language].start);
+    dialog.id = id;
+    if (label) dialog.setAttribute('aria-label', label);
     document.body.append(dialog);
   }
   return dialog;
@@ -426,7 +847,18 @@ async function beginRequestFlow() {
   }
   mode = 'request';
   step = 0;
-  draft = { text: '', website: '', files: [] };
+  draft = {
+    text: '',
+    website: '',
+    files: [],
+    prefs: {
+      docType: 'university_research',
+      citationStyle: 'none',
+      fontChoice: 'default',
+      lineSpacing: 'default',
+      formattingNotes: ''
+    }
+  };
   openWizard();
 }
 
@@ -440,7 +872,12 @@ async function beginAdditionFlow(code: string) {
   activeTrackingCode = code;
   mode = 'addition';
   step = 0;
-  draft = { text: '', website: '', files: [] };
+  draft = {
+    text: '',
+    website: '',
+    files: [],
+    prefs: draft.prefs
+  };
   openWizard();
 }
 
@@ -462,12 +899,11 @@ function render() {
   const route = getRoute();
   document.documentElement.lang = language;
   document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
-  document.title = `WI9AYAH PRO | ${t.brand}`;
+  updateSeoMeta(route);
 
   if (route === 'admin') {
     clearAccountPolling();
     unmountBottomNav();
-    setRobotsMeta(true);
     void renderAdmin(
       document.querySelector<HTMLElement>('#app')!,
       language,
@@ -483,7 +919,6 @@ function render() {
 
   if (route === 'account') {
     clearAdminPolling();
-    setRobotsMeta(true);
     const notice = pendingAuthNotice;
     pendingAuthNotice = '';
     const tab = pendingAccountTab;
@@ -502,7 +937,30 @@ function render() {
       onGoHome: () => navigate('home'),
       onOpenNewRequest: () => void beginRequestFlow(),
       onOpenAddition: (code) => void beginAdditionFlow(code),
+      onOpenThesis: () => openThesisModal(),
       onAuthChanged: () => void syncSessionToken()
+    });
+    return;
+  }
+
+  if (route === 'tools') {
+    clearAccountPolling();
+    clearAdminPolling();
+    mountAppBottomNav('none');
+    renderToolsPage({
+      root: document.querySelector<HTMLElement>('#app')!,
+      lang: language,
+      logo,
+      footerHtml: buildFooterHtml(t),
+      isLoggedIn: Boolean(currentAccessToken),
+      onToggleLanguage: () => {
+        language = language === 'ar' ? 'en' : 'ar';
+        render();
+      },
+      onNavigate: (p) => navigatePath(p),
+      onStartFree: () => void beginRequestFlow(),
+      onOpenThesis: () => openThesisModal(),
+      onBindFooter: (scope) => bindFooterEvents(scope)
     });
     return;
   }
@@ -510,7 +968,6 @@ function render() {
   if (route === 'about' || route === 'privacy' || route === 'terms' || route === 'faq') {
     clearAccountPolling();
     clearAdminPolling();
-    setRobotsMeta(false);
     mountAppBottomNav('none');
     renderStaticPage({
       root: document.querySelector<HTMLElement>('#app')!,
@@ -529,13 +986,13 @@ function render() {
 
   clearAccountPolling();
   clearAdminPolling();
-  setRobotsMeta(false);
   mountAppBottomNav('home');
 
   // Public interface contains ZERO links to /admin.
   const isLoggedIn = Boolean(currentAccessToken);
   const langToggleLabel = language === 'ar' ? 'EN' : 'AR';
   const langToggleDesktop = language === 'ar' ? 'English' : 'العربية';
+  const showInstallBanner = !installBannerDismissed && !isStandalone() && (Boolean(deferredInstallPrompt) || isIos());
 
   document.querySelector('#app')!.innerHTML = `
     <header class="header"><div class="header-inner wrap">
@@ -543,6 +1000,7 @@ function render() {
       <nav class="desktop-nav" aria-label="${t.home}">
         <a class="nav-home" href="#home">${t.home}</a>
         <a href="#services">${t.services}</a>
+        <a href="/tools" data-nav="/tools">${t.tools}</a>
         <a href="#process">${t.process}</a>
         <a href="#track">${t.track}</a>
         <a href="/about" data-nav="/about">${t.about}</a>
@@ -555,6 +1013,22 @@ function render() {
     </div></header>
 
     <main id="home" class="landing-main">
+      ${showInstallBanner ? `<div class="wrap pwa-banner-wrap">
+        <div class="pwa-install-banner" role="region" aria-label="${t.pwaBannerTitle}">
+          <div class="pwa-banner-info">
+            <span class="pwa-banner-icon">${icon('download')}</span>
+            <div>
+              <strong>${t.pwaBannerTitle}</strong>
+              <p>${deferredInstallPrompt ? t.pwaBannerDesc : t.pwaIosHint}</p>
+            </div>
+          </div>
+          <div class="pwa-banner-actions">
+            ${deferredInstallPrompt ? `<button type="button" class="primary small" id="pwa-install-now">${t.pwaInstallBtn}</button>` : ''}
+            <button type="button" class="secondary small" id="pwa-dismiss">${t.pwaDismissBtn}</button>
+          </div>
+        </div>
+      </div>` : ''}
+
       <div class="hero-backdrop">
         <section class="hero wrap">
           <div class="hero-copy">
@@ -563,7 +1037,7 @@ function render() {
             <p class="intro">${t.intro}</p>
             <div class="hero-actions">
               <button class="primary large" type="button" data-start="free">${t.start} ${icon('arrow')}</button>
-              <button class="secondary large" id="hero-account" type="button">${icon('user')} ${isLoggedIn ? t.myAccount : t.signIn}</button>
+              <button class="secondary large hero-thesis-btn" type="button" id="hero-thesis-btn">${icon('cap')} ${t.heroThesisBtn}</button>
             </div>
             <ul class="trust-strip">
               <li>${icon('check')}<span>${t.trust1}</span></li>
@@ -575,10 +1049,18 @@ function render() {
         </section>
       </div>
 
-      <section class="quick-actions wrap" aria-label="${t.home}">
+      <section class="quick-actions wrap quick-actions-5" aria-label="${t.home}">
         <button class="qa-tile qa-primary" type="button" data-start="free">
           <span class="qa-icon">${icon('plus')}</span>
           <span>${t.qaNew}</span>
+        </button>
+        <button class="qa-tile qa-warm" type="button" id="qa-thesis">
+          <span class="qa-icon">${icon('cap')}</span>
+          <span>${t.qaThesis}</span>
+        </button>
+        <button class="qa-tile" type="button" id="qa-tools">
+          <span class="qa-icon">${icon('tools')}</span>
+          <span>${t.qaTools}</span>
         </button>
         <button class="qa-tile" type="button" id="qa-track">
           <span class="qa-icon">${icon('search')}</span>
@@ -588,23 +1070,20 @@ function render() {
           <span class="qa-icon">${icon('chat')}</span>
           <span>${t.qaSupport}</span>
         </button>
-        <button class="qa-tile" type="button" id="qa-faq">
-          <span class="qa-icon">${icon('help')}</span>
-          <span>${t.qaFaq}</span>
-        </button>
       </section>
 
       <section class="wrap facts-wrap" aria-label="${t.services}">
-        <div class="facts">
+        <div class="facts facts-4">
           <div class="fact"><span class="fact-icon">${icon('clock')}</span><span><strong>${t.time}</strong><small>${t.timeDesc}</small></span></div>
-          <div class="fact"><span class="fact-icon">${icon('pin')}</span><span><strong>${t.location}</strong><small>${t.locationDesc}</small></span></div>
           <div class="fact"><span class="fact-icon">${icon('shield')}</span><span><strong>${t.privacyFact}</strong><small>${t.privacyFactDesc}</small></span></div>
+          <div class="fact"><span class="fact-icon">${icon('chat')}</span><span><strong>${t.supportFact}</strong><small>${t.supportFactDesc}</small></span></div>
+          <div class="fact"><span class="fact-icon">${icon('tools')}</span><span><strong>${t.toolsFact}</strong><small>${t.toolsFactDesc}</small></span></div>
         </div>
       </section>
 
       <section id="services" class="section wrap">
         <div class="section-head">
-          <span class="kicker">01 / WI9AYAH</span>
+          <span class="kicker">01 / WI9AYAH SERVICES</span>
           <h2>${t.servicesTitle}</h2>
           <p>${t.servicesIntro}</p>
         </div>
@@ -618,14 +1097,42 @@ function render() {
             </ul>
             <button class="primary full-btn" type="button" data-start="free">${t.requestFree} ${icon('arrow')}</button>
           </article>
-          <article class="service-card service-card-soon">
-            <div class="card-top"><span class="card-icon warm">${icon('layers')}</span><span class="tag warning">${t.paidTag}</span></div>
+          <article class="service-card service-card-thesis">
+            <div class="card-top"><span class="card-icon warm">${icon('cap')}</span><span class="tag warning">${t.paidTag}</span></div>
             <h3>${t.paid}</h3>
             <p>${t.paidDesc}</p>
-            <ul class="feature-list muted-list">
-              ${t.paidPoints.map(pt => `<li>${icon('clock')}<span>${pt}</span></li>`).join('')}
+            <ul class="feature-list">
+              ${t.paidPoints.map(pt => `<li>${icon('spark')}<span>${pt}</span></li>`).join('')}
             </ul>
-            <button class="secondary full-btn" type="button" disabled>${t.comingSoon}</button>
+            <button class="thesis-cta-btn full-btn" type="button" id="card-thesis-btn">${icon('cap')} ${t.paidCta} ${icon('arrow')}</button>
+          </article>
+        </div>
+      </section>
+
+      <section class="section wrap ba-section">
+        <div class="section-head">
+          <span class="kicker">${t.baKicker}</span>
+          <h2>${t.baTitle}</h2>
+          <p>${t.baIntro}</p>
+        </div>
+        <div class="ba-grid">
+          <article class="ba-card ba-before">
+            <span class="ba-badge muted">${t.baBeforeLabel}</span>
+            <div class="ba-sheet-messy" aria-hidden="true">
+              <p class="messy-h">${t.baBeforeLines[0]}</p>
+              <p class="messy-p">${t.baBeforeLines[1]}</p>
+              <span class="messy-tag">⚠ ${t.baBeforeLines[2]}</span>
+            </div>
+          </article>
+          <div class="ba-arrow-sep" aria-hidden="true">${icon('arrow')}</div>
+          <article class="ba-card ba-after">
+            <span class="ba-badge good">${icon('check')} ${t.baAfterLabel}</span>
+            <div class="ba-sheet-clean">
+              <div class="clean-rule"></div>
+              <h4>${t.baAfterTitle}</h4>
+              <p>${t.baAfterBody} <em>${t.baAfterRef}</em></p>
+              <div class="clean-foot"><span>${t.baAfterFooter}</span><span class="clean-check">${icon('check')}</span></div>
+            </div>
           </article>
         </div>
       </section>
@@ -633,7 +1140,7 @@ function render() {
       <section id="process" class="process-section">
         <div class="wrap section">
           <div class="section-head">
-            <span class="kicker">02 / WI9AYAH</span>
+            <span class="kicker">02 / PROCESS</span>
             <h2>${t.processTitle}</h2>
             <p>${t.processIntro}</p>
           </div>
@@ -641,7 +1148,7 @@ function render() {
             ${[
               [t.p1, t.p1d, 'user'],
               [t.p2, t.p2d, 'file'],
-              [t.p3, t.p3d, 'chat']
+              [t.p3, t.p3d, 'check']
             ]
               .map(
                 ([a, b, ic], i) => `
@@ -662,7 +1169,7 @@ function render() {
       <section id="track" class="section wrap">
         <div class="track-panel">
           <div class="track-copy">
-            <span class="kicker kicker-light">03 / WI9AYAH</span>
+            <span class="kicker kicker-light">03 / TRACKING</span>
             <h2>${t.trackTitle}</h2>
             <p>${t.trackDesc}</p>
           </div>
@@ -676,6 +1183,37 @@ function render() {
         </div>
       </section>
 
+      <section class="wrap tools-highlight-wrap">
+        <div class="tools-highlight-band">
+          <div>
+            <span class="kicker">${t.toolsBandKicker}</span>
+            <h2>${t.toolsBandTitle}</h2>
+            <p>${t.toolsBandDesc}</p>
+          </div>
+          <button type="button" class="primary large" id="home-tools-btn">${icon('tools')} ${t.toolsBandBtn} ${icon('arrow')}</button>
+        </div>
+      </section>
+
+      <section class="section wrap mini-faq-section">
+        <div class="section-head">
+          <span class="kicker">04 / FAQ</span>
+          <h2>${t.faqTitle}</h2>
+        </div>
+        <div class="faq-list mini-faq-list">
+          ${t.miniFaq
+            .map(
+              (item, idx) => `<details class="faq-item"${idx === 0 ? ' open' : ''}>
+                <summary>${item.q}</summary>
+                <p>${item.a}</p>
+              </details>`
+            )
+            .join('')}
+        </div>
+        <div class="mini-faq-more">
+          <a href="/faq" data-nav="/faq" class="secondary">${t.faqMore} ${icon('arrow')}</a>
+        </div>
+      </section>
+
       <section class="wrap cta-band-wrap">
         <div class="cta-band">
           <div>
@@ -683,57 +1221,51 @@ function render() {
             <h2>${t.ctaBandTitle}</h2>
             <p>${t.ctaBandDesc}</p>
           </div>
-          <button class="primary large" id="cta-band-btn" type="button">${icon('user')} ${isLoggedIn ? t.ctaBandBtnLogged : t.ctaBandBtn}</button>
+          <div class="cta-band-btns">
+            <button class="primary large" id="cta-band-btn" type="button">${icon('user')} ${isLoggedIn ? t.ctaBandBtnLogged : t.ctaBandBtn}</button>
+            <button class="secondary large" id="cta-thesis-btn" type="button">${icon('cap')} ${t.heroThesisBtn}</button>
+          </div>
         </div>
       </section>
     </main>
 
-    <footer class="site-footer">
-      <div class="wrap footer-grid">
-        <div class="footer-brand">
-          <div class="brand">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${t.location}</small></span></div>
-          <p>${t.footerTagline}</p>
-        </div>
-        <div class="footer-col">
-          <strong>${t.footerNavTitle}</strong>
-          <div class="footer-links">
-            <a href="/about" data-nav="/about">${t.about}</a>
-            <a href="/faq" data-nav="/faq">${t.faq}</a>
-            <a href="/privacy" data-nav="/privacy">${t.privacy}</a>
-            <a href="/terms" data-nav="/terms">${t.terms}</a>
-          </div>
-        </div>
-        <div class="footer-col">
-          <strong>${t.footerContactTitle}</strong>
-          <a class="footer-mail" href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a>
-          <small class="footer-credit">${t.footer}</small>
-        </div>
-      </div>
-    </footer>`;
+    ${buildFooterHtml(t)}`;
 
   document.querySelector('#art-label')!.textContent = `${t.artLabel} · ${t.artCaption}`;
-  document.querySelectorAll<HTMLAnchorElement>('[data-nav]').forEach(a =>
-    a.addEventListener('click', e => {
-      e.preventDefault();
-      navigatePath(a.dataset.nav || '/');
-    })
-  );
+  bindFooterEvents(document);
   document.querySelector('#language')!.addEventListener('click', () => {
     language = language === 'ar' ? 'en' : 'ar';
     render();
   });
   document.querySelector('#header-account')!.addEventListener('click', () => navigate('account'));
-  document.querySelector('#hero-account')!.addEventListener('click', () => navigate('account'));
+  document.querySelector('#hero-thesis-btn')!.addEventListener('click', () => openThesisModal());
+  document.querySelector('#card-thesis-btn')!.addEventListener('click', () => openThesisModal());
+  document.querySelector('#cta-thesis-btn')!.addEventListener('click', () => openThesisModal());
   document.querySelector('#cta-band-btn')!.addEventListener('click', () => navigate('account'));
+  document.querySelector('#home-tools-btn')!.addEventListener('click', () => navigate('tools'));
+  document.querySelector('#qa-thesis')!.addEventListener('click', () => openThesisModal());
+  document.querySelector('#qa-tools')!.addEventListener('click', () => navigate('tools'));
   document.querySelector('#qa-track')!.addEventListener('click', () => scrollToSection('track'));
   document.querySelector('#qa-support')!.addEventListener('click', () => {
     pendingAccountTab = 'support';
     navigate('account');
   });
-  document.querySelector('#qa-faq')!.addEventListener('click', () => navigatePath('/faq'));
   document.querySelectorAll<HTMLButtonElement>('[data-start]').forEach(b =>
     b.addEventListener('click', () => void beginRequestFlow())
   );
+
+  document.querySelector('#pwa-install-now')?.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    await deferredInstallPrompt.prompt();
+    const res = await deferredInstallPrompt.userChoice;
+    if (res.outcome === 'accepted') deferredInstallPrompt = null;
+    render();
+  });
+  document.querySelector('#pwa-dismiss')?.addEventListener('click', () => {
+    installBannerDismissed = true;
+    try { localStorage.setItem(INSTALL_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+    document.querySelector('.pwa-banner-wrap')?.remove();
+  });
 
   const trackForm = document.querySelector<HTMLFormElement>('#track-form')!;
   const trackBtn = document.querySelector<HTMLButtonElement>('#track-submit')!;
@@ -822,23 +1354,214 @@ function render() {
   });
 }
 
+// --- Paid Thesis Preparation Modal ---
+function openThesisModal() {
+  const t = copy[language];
+  const dialog = ensureDialogMounted('thesis-dialog', t.thesisTitle);
+  const selectedDegree: { value: ThesisDegree } = { value: 'master' };
+  let busy = false;
+
+  const drawForm = (initialErr = '') => {
+    dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
+      <div class="dialog-inner thesis-dialog-inner">
+        <div class="dialog-top">
+          <span class="kicker">${t.thesisKicker}</span>
+          <button class="icon-button" id="th-close" type="button" aria-label="${t.close}">${icon('close')}</button>
+        </div>
+        <h2>${t.thesisTitle}</h2>
+        <p class="dialog-subtitle">${t.thesisSub}</p>
+        <form id="thesis-form" class="thesis-form" novalidate>
+          <div class="form-two-col">
+            <label>${t.thesisFirst}<input id="th-first" type="text" required maxlength="100" autocomplete="given-name" /></label>
+            <label>${t.thesisLast}<input id="th-last" type="text" required maxlength="100" autocomplete="family-name" /></label>
+          </div>
+          <label>${t.thesisWhatsapp}
+            <input id="th-wa" type="tel" required dir="ltr" maxlength="32" placeholder="+20 100 123 4567" autocomplete="tel" />
+          </label>
+          <fieldset class="degree-fieldset">
+            <legend>${t.thesisDegree}</legend>
+            <div class="degree-pills">
+              <button type="button" class="degree-pill" data-deg="bachelor">${t.degBachelor}</button>
+              <button type="button" class="degree-pill is-active" data-deg="master">${t.degMaster}</button>
+              <button type="button" class="degree-pill" data-deg="phd">${t.degPhd}</button>
+            </div>
+          </fieldset>
+          <label>${t.thesisTopic}
+            <input id="th-topic" type="text" required minlength="3" maxlength="500" placeholder="${t.thesisTopicPlaceholder}" />
+          </label>
+          <label>${t.thesisNotes}
+            <textarea id="th-notes" rows="3" maxlength="2000" placeholder="${t.thesisNotesPlaceholder}"></textarea>
+          </label>
+          <input class="hp-field" id="th-web" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />
+          <p id="th-error" class="error" role="alert"></p>
+          <div class="dialog-actions">
+            <button type="button" class="secondary" id="th-cancel">${t.close}</button>
+            <button type="submit" class="thesis-cta-btn" id="th-submit">${t.thesisSend} ${icon('arrow')}</button>
+          </div>
+        </form>
+      </div>`;
+
+    const errEl = dialog.querySelector<HTMLElement>('#th-error')!;
+    if (initialErr) errEl.textContent = initialErr;
+
+    dialog.querySelector('#th-close')!.addEventListener('click', () => { if (!busy) dialog.close(); });
+    dialog.querySelector('#th-cancel')!.addEventListener('click', () => { if (!busy) dialog.close(); });
+
+    dialog.querySelectorAll<HTMLButtonElement>('[data-deg]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        selectedDegree.value = (btn.dataset.deg as ThesisDegree) || 'master';
+        dialog.querySelectorAll('[data-deg]').forEach(b => b.classList.toggle('is-active', b === btn));
+      });
+    });
+
+    dialog.querySelector('#thesis-form')!.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (busy) return;
+      errEl.textContent = '';
+
+      const first = dialog.querySelector<HTMLInputElement>('#th-first')!.value.trim();
+      const last = dialog.querySelector<HTMLInputElement>('#th-last')!.value.trim();
+      const whatsapp = dialog.querySelector<HTMLInputElement>('#th-wa')!.value.trim();
+      const topic = dialog.querySelector<HTMLInputElement>('#th-topic')!.value.trim();
+      const notes = dialog.querySelector<HTMLTextAreaElement>('#th-notes')!.value.trim();
+      const website = dialog.querySelector<HTMLInputElement>('#th-web')!.value;
+
+      if (!first || !last) {
+        errEl.textContent = getApiErrorMessage('missing_name', language);
+        return;
+      }
+      if (whatsapp.replace(/\D/g, '').length < 7) {
+        errEl.textContent = getApiErrorMessage('invalid_whatsapp', language);
+        return;
+      }
+      if (topic.length < 3) {
+        errEl.textContent = getApiErrorMessage('invalid_topic', language);
+        return;
+      }
+
+      const submitBtn = dialog.querySelector<HTMLButtonElement>('#th-submit')!;
+      busy = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = t.thesisSending;
+
+      try {
+        await syncSessionToken();
+        const res = await submitThesisInquiry(
+          { first, last, whatsapp, degree: selectedDegree.value, topic, notes, lang: language, website },
+          currentAccessToken || null
+        );
+        drawThesisSuccess(res.code);
+      } catch (err) {
+        const code = err instanceof ApiError ? err.code : 'service_error';
+        errEl.textContent = getApiErrorMessage(code, language);
+      } finally {
+        busy = false;
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = `${t.thesisSend} ${icon('arrow')}`;
+      }
+    });
+  };
+
+  const drawThesisSuccess = (refCode: string) => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
+      <div class="dialog-inner thesis-success${reduced ? ' reduced' : ''}">
+        <div class="thesis-check-stage" aria-hidden="true">
+          <span class="thesis-pulse-ring"></span>
+          <svg class="thesis-check-svg" viewBox="0 0 80 80" fill="none">
+            <circle class="thesis-circle" cx="40" cy="40" r="35" stroke="#17665c" stroke-width="4" stroke-linecap="round"/>
+            <path class="thesis-tick" d="M24 41.5 34.5 52 57 29" stroke="#17665c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h2>${t.thesisSuccessTitle}</h2>
+        <p class="thesis-success-desc">${t.thesisSuccessDesc}</p>
+        <div class="thesis-ref-box">
+          <small>${t.thesisRefLabel}</small>
+          <div class="code-box">
+            <strong id="th-ref-code" dir="ltr"></strong>
+            <button type="button" class="secondary small" id="th-copy">${t.copy}</button>
+          </div>
+          <span id="th-copy-status" class="copy-status" aria-live="polite"></span>
+        </div>
+        <button type="button" class="primary full-btn" id="th-done">${t.done}</button>
+      </div>`;
+    dialog.querySelector('#th-ref-code')!.textContent = refCode;
+    dialog.querySelector('#th-done')!.addEventListener('click', () => dialog.close());
+    dialog.querySelector('#th-copy')!.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(refCode);
+        dialog.querySelector('#th-copy-status')!.textContent = t.copied;
+      } catch {
+        dialog.querySelector('#th-copy-status')!.textContent = t.copyFail;
+      }
+    });
+  };
+
+  drawForm();
+  if (!dialog.open) dialog.showModal();
+}
+
+// --- Free Request / Addition Wizard ---
 function openWizard() {
-  const dialog = ensureDialogMounted();
+  const dialog = ensureDialogMounted('wizard', copy[language].start);
   drawWizard();
   if (!dialog.open) dialog.showModal();
 }
 
 function drawWizard(initialError = '') {
   const t = copy[language];
-  const dialog = ensureDialogMounted();
-  const total = mode === 'addition' ? 1 : 2;
+  const dialog = ensureDialogMounted('wizard', t.start);
+  const total = mode === 'addition' ? 1 : 3;
   let body = '';
 
   if (mode === 'addition' || step === 0) {
-    body = `<label class="upload">${icon('file')} <strong>${t.upload}</strong><small>${t.formats}</small><input id="files" type="file" multiple accept=".pdf,.doc,.docx"/></label>
-      <div id="file-list" class="file-list"></div><label>${t.paste}<textarea id="text" rows="5" maxlength="50000"></textarea></label>`;
+    body = `<label class="upload">${icon('file')} <strong>${t.upload}</strong><small>${t.formats}</small><input id="files" type="file" multiple accept="${ALLOWED_FILE_ACCEPT}"/></label>
+      <div id="file-list" class="file-list"></div>
+      <label>${t.paste}<textarea id="text" rows="5" maxlength="50000"></textarea></label>`;
+  } else if (step === 1) {
+    body = `<div class="prefs-head"><strong>${t.prefsTitle}</strong><small>${t.prefsSub}</small></div>
+      <div class="prefs-grid">
+        <label>${t.docTypeLabel}
+          <select id="pref-doc-type">
+            ${(Object.entries(t.docTypes) as [DocType, string][])
+              .map(([v, l]) => `<option value="${v}"${draft.prefs.docType === v ? ' selected' : ''}>${l}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label>${t.citationLabel}
+          <select id="pref-citation">
+            ${(Object.entries(t.citations) as [CitationStyle, string][])
+              .map(([v, l]) => `<option value="${v}"${draft.prefs.citationStyle === v ? ' selected' : ''}>${l}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label>${t.fontLabel}
+          <select id="pref-font">
+            ${(Object.entries(t.fonts) as [FontChoice, string][])
+              .map(([v, l]) => `<option value="${v}"${draft.prefs.fontChoice === v ? ' selected' : ''}>${l}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label>${t.spacingLabel}
+          <select id="pref-spacing">
+            ${(Object.entries(t.spacings) as [LineSpacing, string][])
+              .map(([v, l]) => `<option value="${v}"${draft.prefs.lineSpacing === v ? ' selected' : ''}>${l}</option>`)
+              .join('')}
+          </select>
+        </label>
+      </div>
+      <label>${t.notesLabel}<textarea id="pref-notes" rows="3" maxlength="2000" placeholder="${t.notesPlaceholder}"></textarea></label>`;
   } else {
-    body = `<div class="service-fixed-note"><strong>${t.freeOption}</strong><small>${t.paidSoonNote}</small></div>
+    body = `<div class="service-fixed-note">
+        <strong>${t.freeOption}</strong>
+        <small>${t.freeSummaryHint}</small>
+        <div class="pref-chips-summary">
+          <span class="pref-chip">${t.docTypes[draft.prefs.docType]}</span>
+          ${draft.prefs.citationStyle !== 'none' ? `<span class="pref-chip">${t.citations[draft.prefs.citationStyle]}</span>` : ''}
+          ${draft.prefs.fontChoice !== 'default' ? `<span class="pref-chip">${t.fonts[draft.prefs.fontChoice]}</span>` : ''}
+          ${draft.prefs.lineSpacing !== 'default' ? `<span class="pref-chip">${t.spacings[draft.prefs.lineSpacing]}</span>` : ''}
+        </div>
+      </div>
       <label class="check"><input id="consent" type="checkbox" required/><span>${t.consent}</span></label>
       <input class="hp-field" id="website" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />`;
   }
@@ -850,7 +1573,7 @@ function drawWizard(initialError = '') {
       : `<p class="dialog-subtitle">${t.addNotice}</p>`}
     <form id="wizard-form" novalidate>${body}<p id="error" class="error" role="alert"></p><div class="dialog-actions">
     ${step > 0 && mode === 'request' ? `<button type="button" class="secondary" id="back">${t.back}</button>` : ''}
-    <button class="primary" type="submit">${mode === 'addition' ? t.addSend : step === 1 ? t.send : t.next} ${icon('arrow')}</button></div></form>
+    <button class="primary" type="submit">${mode === 'addition' ? t.addSend : step === total - 1 ? t.send : t.next} ${icon('arrow')}</button></div></form>
     <p class="demo-note">${t.retentionNote}</p></div>`;
 
   const errorEl = dialog.querySelector<HTMLElement>('#error')!;
@@ -866,6 +1589,21 @@ function drawWizard(initialError = '') {
     }
   }
 
+  // Bind formatting preference inputs on step 1
+  const docTypeEl = dialog.querySelector<HTMLSelectElement>('#pref-doc-type');
+  const citEl = dialog.querySelector<HTMLSelectElement>('#pref-citation');
+  const fontEl = dialog.querySelector<HTMLSelectElement>('#pref-font');
+  const spaceEl = dialog.querySelector<HTMLSelectElement>('#pref-spacing');
+  const notesEl = dialog.querySelector<HTMLTextAreaElement>('#pref-notes');
+  if (docTypeEl) docTypeEl.addEventListener('change', () => { draft.prefs.docType = docTypeEl.value as DocType; });
+  if (citEl) citEl.addEventListener('change', () => { draft.prefs.citationStyle = citEl.value as CitationStyle; });
+  if (fontEl) fontEl.addEventListener('change', () => { draft.prefs.fontChoice = fontEl.value as FontChoice; });
+  if (spaceEl) spaceEl.addEventListener('change', () => { draft.prefs.lineSpacing = spaceEl.value as LineSpacing; });
+  if (notesEl) {
+    notesEl.value = draft.prefs.formattingNotes;
+    notesEl.addEventListener('input', () => { draft.prefs.formattingNotes = notesEl.value; });
+  }
+
   const filesInput = dialog.querySelector<HTMLInputElement>('#files');
   function showFiles() {
     const list = dialog.querySelector<HTMLElement>('#file-list');
@@ -875,7 +1613,8 @@ function drawWizard(initialError = '') {
       const chip = document.createElement('div');
       chip.className = 'file-chip';
       const label = document.createElement('span');
-      label.textContent = `${file.name} (${formatBytes(file.size)})`;
+      const kind = isImageFile({ name: file.name, contentType: file.type }) ? 'IMG · ' : '';
+      label.textContent = `${kind}${file.name} (${formatBytes(file.size)})`;
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'chip-remove';
@@ -940,6 +1679,12 @@ function drawWizard(initialError = '') {
     }
 
     if (mode === 'request' && step === 1) {
+      step++;
+      drawWizard();
+      return;
+    }
+
+    if (mode === 'request' && step === 2) {
       const consentEl = dialog.querySelector<HTMLInputElement>('#consent');
       if (!consentEl?.checked) {
         errorEl.textContent = getApiErrorMessage('consent_required', language);
@@ -969,7 +1714,14 @@ function drawWizard(initialError = '') {
       } else {
         const res = await submitRequestFlow(
           currentAccessToken,
-          { text: draft.text.trim(), consent: true, lang: language, website: draft.website, files: draft.files },
+          {
+            text: draft.text.trim(),
+            consent: true,
+            lang: language,
+            website: draft.website,
+            files: draft.files,
+            prefs: draft.prefs as FormattingPrefs
+          },
           setPhase
         );
         showSuccess(res);
@@ -986,7 +1738,7 @@ function drawWizard(initialError = '') {
 
 function renderProcessing(): (phaseIndex: 0 | 1 | 2) => void {
   const t = copy[language];
-  const dialog = ensureDialogMounted();
+  const dialog = ensureDialogMounted('wizard', t.start);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner processing${reduced ? ' reduced' : ''}">
     <div class="processing-art" aria-hidden="true"><span class="processing-orbit"></span>
@@ -1007,7 +1759,7 @@ function renderProcessing(): (phaseIndex: 0 | 1 | 2) => void {
 
 function showSuccess(res: SubmitResult) {
   const t = copy[language];
-  const dialog = ensureDialogMounted();
+  const dialog = ensureDialogMounted('wizard', t.start);
   dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner">
     <span class="success-icon">${icon('check')}</span>
     <h2>${t.success}</h2>
@@ -1044,7 +1796,7 @@ function showSuccess(res: SubmitResult) {
 
 function showAdditionSuccess(res: SubmitResult) {
   const t = copy[language];
-  const dialog = ensureDialogMounted();
+  const dialog = ensureDialogMounted('wizard', t.start);
   dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner">
     <span class="success-icon">${icon('check')}</span>
     <h2>${t.added}</h2>
@@ -1060,6 +1812,25 @@ function showAdditionSuccess(res: SubmitResult) {
     if (getRoute() === 'account') render();
   });
 }
+
+// Register Service Worker for full PWA & Web Push
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
+}
+
+// Capture PWA install prompt
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  deferredInstallPrompt = event as BeforeInstallPromptEvent;
+  if (getRoute() === 'home') render();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (getRoute() === 'home') render();
+});
 
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 window.addEventListener('popstate', () => { render(); window.scrollTo(0, 0); });

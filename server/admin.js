@@ -10,6 +10,7 @@ import {
 } from './config.js';
 import { getQueryParam, readJsonBody, respond } from './http.js';
 import { buildNotificationEmail, sendResendEmail } from './mailer.js';
+import { sendPushToStudent } from './push.js';
 import { purgeSingleRequest, runRetentionCleanup } from './retention.js';
 import { downloadAndVerifyFiles, removeStoragePaths } from './storageHelpers.js';
 import {
@@ -21,6 +22,11 @@ import {
 } from './validation.js';
 
 const VALID_STATUSES = new Set(['in_progress', 'waiting_merge', 'completed', 'cancelled']);
+const VALID_THESIS_STATUSES = new Set(['new', 'contacted', 'in_progress', 'closed']);
+
+function firePush(db, payload) {
+  sendPushToStudent({ db, ...payload }).catch(() => {});
+}
 
 async function getSignedAvatarUrl(db, avatarPath) {
   if (!avatarPath) return null;
@@ -98,6 +104,12 @@ export function createAdminHandler({
       }
       if (body?.action === 'complete_deliverable') {
         return handleCompleteDeliverable(config, body, res, nowFn);
+      }
+      if (body?.action === 'update_thesis_status') {
+        return handleUpdateThesisStatus(config, body, res, nowFn);
+      }
+      if (body?.action === 'delete_thesis') {
+        return handleDeleteThesis(config, body, res);
       }
       return respond(res, 400, { error: 'invalid_action' });
     }
@@ -210,6 +222,15 @@ async function handleReplySupport(config, auth, body, res, nowFn) {
 
   if (error || !data) return respond(res, 502, { error: 'save_failed' });
 
+  const preview = parsed.data.body.length > 90 ? `${parsed.data.body.slice(0, 90)}…` : parsed.data.body;
+  firePush(config.db, {
+    studentId,
+    title: 'رد جديد من دعم وقاية برو',
+    body: preview,
+    url: '/account',
+    tag: `support-${studentId}`
+  });
+
   return respond(res, 201, {
     message: {
       id: data.id,
@@ -244,7 +265,7 @@ async function handlePrepareDeliverable(config, body, res, nowFn) {
 
   const { data: request, error: reqErr } = await config.db
     .from('wi9ayah_requests')
-    .select('id, student_id, expires_at')
+    .select('id, student_id, tracking_code, expires_at')
     .eq('id', requestId)
     .maybeSingle();
 
@@ -268,6 +289,13 @@ async function handlePrepareDeliverable(config, body, res, nowFn) {
       })
       .eq('id', requestId);
     if (updErr) return respond(res, 502, { error: 'save_failed' });
+    firePush(config.db, {
+      studentId: request.student_id,
+      title: `تم تحديث طلبك ${request.tracking_code || ''}`.trim(),
+      body: 'أرسل الفريق ملاحظة تسليم جديدة داخل حسابك في وقاية برو.',
+      url: '/account',
+      tag: `deliver-${request.id}`
+    });
     return respond(res, 200, { ok: true, uploadRequired: false, expiresAt: nextExpiresAt });
   }
 
@@ -369,7 +397,7 @@ async function handleCompleteDeliverable(config, body, res, nowFn) {
   const deliveredAt = now.toISOString();
   const { data: request } = await config.db
     .from('wi9ayah_requests')
-    .select('expires_at, delivery_note')
+    .select('student_id, tracking_code, expires_at, delivery_note')
     .eq('id', requestId)
     .single();
   const nextExpiresAt = new Date(
@@ -393,6 +421,16 @@ async function handleCompleteDeliverable(config, body, res, nowFn) {
     })
     .eq('id', requestId);
 
+  if (request?.student_id) {
+    firePush(config.db, {
+      studentId: request.student_id,
+      title: `تم تسليم طلبك ${request.tracking_code || ''}`.trim(),
+      body: 'ملفاتك المنسّقة جاهزة للعرض والتنزيل الآن داخل حسابك. تذكّر التنزيل قبل 48 ساعة.',
+      url: '/account',
+      tag: `deliver-${requestId}`
+    });
+  }
+
   return respond(res, 200, {
     ok: true,
     filesCount: verification.files.length,
@@ -407,7 +445,7 @@ async function handleListStudents(config, req, res, nowFn) {
   const nowMs = nowFn().getTime();
 
   try {
-    const [studentsRes, requestsRes, additionsRes, filesRes, msgsRes] = await Promise.all([
+    const [studentsRes, requestsRes, additionsRes, filesRes, msgsRes, thesisRes] = await Promise.all([
       config.db
         .from('wi9ayah_students')
         .select('id, user_id, email, first_name, last_name, avatar_path, terms_accepted, created_at, updated_at, expires_at'),
@@ -421,12 +459,17 @@ async function handleListStudents(config, req, res, nowFn) {
       config.db
         .from('wi9ayah_support_messages')
         .select('id, student_id, sender_role, read_by_admin, created_at')
+        .order('created_at', { ascending: false }),
+      config.db
+        .from('wi9ayah_thesis_inquiries')
+        .select('id, student_id, reference_code, first_name, last_name, whatsapp, degree, topic, notes, status, client_language, created_at, updated_at')
         .order('created_at', { ascending: false })
     ]);
 
     if (studentsRes.error || requestsRes.error || additionsRes.error || filesRes.error) {
       return respond(res, 502, { error: 'service_error' });
     }
+    const rawThesis = !thesisRes.error && Array.isArray(thesisRes.data) ? thesisRes.data : [];
 
     const unreadByStudent = new Map();
     const totalMsgsByStudent = new Map();
@@ -542,6 +585,17 @@ async function handleListStudents(config, req, res, nowFn) {
         notificationError: r.notification_error || null,
         notificationAttempts: r.notification_attempts || 0,
         clientLanguage: r.client_language || 'ar',
+        docType: r.doc_type || 'other',
+        citationStyle: r.citation_style || 'none',
+        fontChoice: r.font_choice || 'default',
+        lineSpacing: r.line_spacing || 'default',
+        formattingNotes: r.formatting_notes || '',
+        rating: typeof r.rating === 'number' ? r.rating : null,
+        feedbackComment: r.feedback_comment || '',
+        ratedAt: r.rated_at || null,
+        revisionCount: Number(r.revision_count || 0),
+        revisionNote: r.revision_note || '',
+        revisionRequestedAt: r.revision_requested_at || null,
         files: filesByRequestSub.get(r.id) || [],
         additions: additionsByRequest.get(r.id) || [],
         deliverables: filesByRequestDeliv.get(r.id) || []
@@ -579,6 +633,8 @@ async function handleListStudents(config, req, res, nowFn) {
             r.code,
             r.text,
             r.deliveryNote,
+            r.formattingNotes,
+            r.revisionNote,
             ...r.files.map(f => f.name),
             ...r.deliverables.map(f => f.name),
             ...r.additions.flatMap(a => [a.text, ...a.files.map(f => f.name)])
@@ -632,7 +688,50 @@ async function handleListStudents(config, req, res, nowFn) {
               createdAt: a.createdAt
             });
           }
+          if (r.revisionCount > 0 && r.status === 'in_progress' && r.revisionRequestedAt) {
+            notifications.push({
+              id: `rev:${r.id}`,
+              kind: 'revision_requested',
+              studentId: s.id,
+              studentName: s.name,
+              requestId: r.id,
+              trackingCode: r.code,
+              filesCount: 0,
+              createdAt: r.revisionRequestedAt
+            });
+          }
         }
+      }
+    }
+    const thesisInquiries = rawThesis.map(t => ({
+      id: t.id,
+      studentId: t.student_id || null,
+      code: t.reference_code,
+      firstName: t.first_name,
+      lastName: t.last_name,
+      name: `${t.first_name} ${t.last_name}`.trim(),
+      whatsapp: t.whatsapp,
+      degree: t.degree,
+      topic: t.topic,
+      notes: t.notes || '',
+      status: t.status || 'new',
+      clientLanguage: t.client_language || 'ar',
+      createdAt: t.created_at,
+      updatedAt: t.updated_at || t.created_at
+    }));
+    const thesisNewCount = thesisInquiries.filter(t => t.status === 'new').length;
+    for (const t of thesisInquiries) {
+      if (t.status === 'new') {
+        notifications.push({
+          id: `ths:${t.id}`,
+          kind: 'thesis_inquiry',
+          studentId: t.studentId || t.id,
+          studentName: t.name,
+          requestId: t.id,
+          trackingCode: t.code,
+          filesCount: 0,
+          createdAt: t.createdAt
+        });
       }
     }
     for (const m of msgsRes.data || []) {
@@ -656,6 +755,7 @@ async function handleListStudents(config, req, res, nowFn) {
 
     return respond(res, 200, {
       students,
+      thesisInquiries,
       notifications: notifications.slice(0, 60),
       mailConfigured: Boolean(config.mailKey && config.mailFrom && config.recipient),
       stats: {
@@ -664,7 +764,8 @@ async function handleListStudents(config, req, res, nowFn) {
         files: filesCount,
         additions: additionsCount,
         unreadSupport: unreadSupportCount,
-        overdueExpired: overdueExpiredCount
+        overdueExpired: overdueExpiredCount,
+        thesisNew: thesisNewCount
       },
       generatedAt: nowFn().toISOString()
     });
@@ -695,12 +796,26 @@ async function handlePatch(config, req, res, fetchImpl, nowFn) {
     .from('wi9ayah_requests')
     .update({ status })
     .eq('id', requestId)
-    .select('id, status')
+    .select('id, status, student_id, tracking_code')
     .maybeSingle();
 
   if (error) return respond(res, 502, { error: 'service_error' });
   if (!data) return respond(res, 404, { error: 'not_found' });
-  return respond(res, 200, data);
+
+  if (data.student_id && (status === 'completed' || status === 'waiting_merge')) {
+    const label = status === 'completed'
+      ? 'تم إنهاء طلبك وهو جاهز للمراجعة داخل حسابك.'
+      : 'حالة طلبك أصبحت: في انتظار الدمج (حتى 24 ساعة).';
+    firePush(config.db, {
+      studentId: data.student_id,
+      title: `تحديث حالة الطلب ${data.tracking_code || ''}`.trim(),
+      body: label,
+      url: '/account',
+      tag: `status-${data.id}`
+    });
+  }
+
+  return respond(res, 200, { id: data.id, status: data.status });
 }
 
 async function handleRetryNotification(config, body, res, fetchImpl, nowFn) {
@@ -836,6 +951,36 @@ async function handleRetryNotification(config, body, res, fetchImpl, nowFn) {
     notificationState: mailRes.state,
     error: mailRes.errorCode
   });
+}
+
+async function handleUpdateThesisStatus(config, body, res, nowFn) {
+  const thesisId = String(body?.thesisId || '').trim();
+  const status = String(body?.status || '').trim();
+  if (!UUID_REGEX.test(thesisId) || !VALID_THESIS_STATUSES.has(status)) {
+    return respond(res, 400, { error: 'invalid_request' });
+  }
+  const { data, error } = await config.db
+    .from('wi9ayah_thesis_inquiries')
+    .update({ status, updated_at: nowFn().toISOString() })
+    .eq('id', thesisId)
+    .select('id, status, updated_at')
+    .maybeSingle();
+  if (error) return respond(res, 502, { error: 'service_error' });
+  if (!data) return respond(res, 404, { error: 'not_found' });
+  return respond(res, 200, { ok: true, id: data.id, status: data.status, updatedAt: data.updated_at });
+}
+
+async function handleDeleteThesis(config, body, res) {
+  const thesisId = String(body?.thesisId || '').trim();
+  if (!UUID_REGEX.test(thesisId)) {
+    return respond(res, 400, { error: 'invalid_request' });
+  }
+  const { error } = await config.db
+    .from('wi9ayah_thesis_inquiries')
+    .delete()
+    .eq('id', thesisId);
+  if (error) return respond(res, 502, { error: 'service_error' });
+  return respond(res, 200, { ok: true, id: thesisId });
 }
 
 async function handleDelete(config, req, res) {

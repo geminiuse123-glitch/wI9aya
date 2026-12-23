@@ -7,10 +7,14 @@ import {
   STORAGE_BUCKET
 } from './config.js';
 import { getQueryParam, isOriginAllowed, readJsonBody, respond } from './http.js';
+import { getVapidConfig } from './push.js';
 import { checkRateLimit } from './rateLimit.js';
 import {
   UUID_REGEX,
   validateProfileUpdate,
+  validatePushSubscription,
+  validateRatingInput,
+  validateRevisionInput,
   validateSignupInput,
   validateSupportMessage
 } from './validation.js';
@@ -40,10 +44,18 @@ export function createAccountHandler({
     }
 
     if (req.method === 'GET') {
+      const action = getQueryParam(req, 'action') || 'me';
+      if (action === 'push_key') {
+        const vapid = getVapidConfig();
+        return respond(res, 200, {
+          enabled: Boolean(vapid),
+          publicKey: vapid?.publicKey || null
+        });
+      }
+
       const auth = await requireUser(req, config.db);
       if (!auth.ok) return respond(res, auth.status, { error: auth.error });
 
-      const action = getQueryParam(req, 'action') || 'me';
       if (action === 'me') return handleGetMe(config, auth, res, nowFn);
       if (action === 'messages') return handleGetMessages(config, auth, res);
       if (action === 'file') return handleDownloadOwnFile(config, auth, req, res, nowFn);
@@ -97,6 +109,22 @@ export function createAccountHandler({
 
       if (action === 'mark_read') {
         return handleMarkRead(config, auth, res);
+      }
+
+      if (action === 'rate_request') {
+        return handleRateRequest(config, auth, body, res, nowFn);
+      }
+
+      if (action === 'request_revision') {
+        return handleRequestRevision(config, auth, body, res, nowFn);
+      }
+
+      if (action === 'save_push_subscription') {
+        return handleSavePushSubscription(config, auth, req, body, res, nowFn);
+      }
+
+      if (action === 'remove_push_subscription') {
+        return handleRemovePushSubscription(config, auth, body, res);
       }
 
       return respond(res, 400, { error: 'invalid_action' });
@@ -311,6 +339,17 @@ async function handleGetMe(config, auth, res, nowFn) {
       service: r.service,
       status: r.status,
       text: r.text || '',
+      docType: r.doc_type || 'other',
+      citationStyle: r.citation_style || 'none',
+      fontChoice: r.font_choice || 'default',
+      lineSpacing: r.line_spacing || 'default',
+      formattingNotes: r.formatting_notes || '',
+      rating: r.rating ?? null,
+      feedbackComment: r.feedback_comment || '',
+      ratedAt: r.rated_at || null,
+      revisionCount: r.revision_count || 0,
+      revisionNote: r.revision_note || '',
+      revisionRequestedAt: r.revision_requested_at || null,
       deliveryNote: r.delivery_note || '',
       deliveredAt: r.delivered_at || null,
       createdAt: r.created_at,
@@ -513,6 +552,137 @@ async function handleDownloadOwnFile(config, auth, req, res, nowFn) {
     size: file.size_bytes,
     expiresIn: 60
   });
+}
+
+async function handleRateRequest(config, auth, body, res, nowFn) {
+  const parsed = validateRatingInput(body);
+  if (parsed.error) return respond(res, 400, { error: parsed.error });
+  const { requestId, rating, comment } = parsed.data;
+
+  const { data: reqRow, error: findErr } = await config.db
+    .from('wi9ayah_requests')
+    .select('id, student_id, status')
+    .eq('id', requestId)
+    .maybeSingle();
+
+  if (findErr) return respond(res, 502, { error: 'service_error' });
+  if (!reqRow) return respond(res, 404, { error: 'not_found' });
+  if (reqRow.student_id !== auth.student.id) return respond(res, 403, { error: 'forbidden' });
+  if (reqRow.status !== 'completed') return respond(res, 400, { error: 'not_delivered' });
+
+  const nowIso = nowFn().toISOString();
+  const { data: updated, error } = await config.db
+    .from('wi9ayah_requests')
+    .update({
+      rating,
+      feedback_comment: comment,
+      rated_at: nowIso
+    })
+    .eq('id', requestId)
+    .select('id, rating, feedback_comment, rated_at')
+    .single();
+
+  if (error || !updated) return respond(res, 502, { error: 'save_failed' });
+  return respond(res, 200, {
+    ok: true,
+    rating: updated.rating,
+    feedbackComment: updated.feedback_comment,
+    ratedAt: updated.rated_at
+  });
+}
+
+async function handleRequestRevision(config, auth, body, res, nowFn) {
+  const parsed = validateRevisionInput(body);
+  if (parsed.error) return respond(res, 400, { error: parsed.error });
+  const { requestId, note } = parsed.data;
+
+  const { data: reqRow, error: findErr } = await config.db
+    .from('wi9ayah_requests')
+    .select('id, student_id, status, revision_count, expires_at')
+    .eq('id', requestId)
+    .maybeSingle();
+
+  if (findErr) return respond(res, 502, { error: 'service_error' });
+  if (!reqRow || Date.parse(reqRow.expires_at) <= nowFn().getTime()) {
+    return respond(res, 404, { error: 'not_found' });
+  }
+  if (reqRow.student_id !== auth.student.id) return respond(res, 403, { error: 'forbidden' });
+  if (reqRow.status !== 'completed') return respond(res, 400, { error: 'not_delivered' });
+  if ((reqRow.revision_count || 0) >= 1) return respond(res, 409, { error: 'revision_limit_reached' });
+
+  const nowIso = nowFn().toISOString();
+  const { data: updated, error } = await config.db
+    .from('wi9ayah_requests')
+    .update({
+      status: 'in_progress',
+      revision_count: 1,
+      revision_note: note,
+      revision_requested_at: nowIso
+    })
+    .eq('id', requestId)
+    .select('id, status, revision_count, revision_note, revision_requested_at')
+    .single();
+
+  if (error || !updated) return respond(res, 502, { error: 'save_failed' });
+  return respond(res, 200, {
+    ok: true,
+    status: updated.status,
+    revisionCount: updated.revision_count,
+    revisionNote: updated.revision_note,
+    revisionRequestedAt: updated.revision_requested_at
+  });
+}
+
+async function handleSavePushSubscription(config, auth, req, body, res, nowFn) {
+  const parsed = validatePushSubscription(body);
+  if (parsed.error) return respond(res, 400, { error: parsed.error });
+  const { endpoint, p256dh, auth: authKey } = parsed.data;
+  const nowIso = nowFn().toISOString();
+  const ua = String(req.headers?.['user-agent'] || '').slice(0, 300);
+
+  const { data: existing } = await config.db
+    .from('wi9ayah_push_subscriptions')
+    .select('id')
+    .eq('endpoint', endpoint)
+    .maybeSingle();
+
+  if (existing?.id) {
+    await config.db
+      .from('wi9ayah_push_subscriptions')
+      .update({
+        student_id: auth.student.id,
+        p256dh,
+        auth: authKey,
+        user_agent: ua,
+        updated_at: nowIso
+      })
+      .eq('id', existing.id);
+  } else {
+    const { error } = await config.db.from('wi9ayah_push_subscriptions').insert({
+      student_id: auth.student.id,
+      endpoint,
+      p256dh,
+      auth: authKey,
+      user_agent: ua,
+      created_at: nowIso,
+      updated_at: nowIso
+    });
+    if (error) return respond(res, 502, { error: 'save_failed' });
+  }
+
+  return respond(res, 200, { ok: true });
+}
+
+async function handleRemovePushSubscription(config, auth, body, res) {
+  const endpoint = String(body?.endpoint ?? '').trim();
+  if (endpoint) {
+    await config.db
+      .from('wi9ayah_push_subscriptions')
+      .delete()
+      .eq('student_id', auth.student.id)
+      .eq('endpoint', endpoint);
+  }
+  return respond(res, 200, { ok: true });
 }
 
 export default createAccountHandler();

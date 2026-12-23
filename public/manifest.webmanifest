@@ -1,11 +1,14 @@
 {
-  "name": "WI9AYAH PRO | وقاية للخدمات الأكاديمية",
-  "short_name": "WI9AYAH",
-  "description": "منصة وقاية للخدمات الأكاديمية وتنسيق المستندات للطلبة والباحثين في مصر.",
+  "id": "/",
+  "name": "WI9AYAH PRO | وقاية برو للخدمات الأكاديمية",
+  "short_name": "WI9AYAH PRO",
+  "description": "منصة وقاية برو لتنسيق الأبحاث والمستندات مجاناً، أدوات التوثيق وحساب الصفحات، وتجهيز مذكرات الليسانس والماستر والدكتوراه.",
   "lang": "ar",
   "dir": "rtl",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#f6f5ef",
   "theme_color": "#17665c",
   "icons": [
@@ -14,6 +17,18 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "حسابي وطلباتي",
+      "short_name": "حسابي",
+      "url": "/account"
+    },
+    {
+      "name": "الأدوات الأكاديمية",
+      "short_name": "الأدوات",
+      "url": "/tools"
     }
   ]
 }

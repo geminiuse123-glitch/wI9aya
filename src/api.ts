@@ -3,9 +3,120 @@ import { STORAGE_BUCKET, supabase } from './supabase';
 export type Language = 'ar' | 'en';
 export type ServiceType = 'free' | 'paid';
 export type RequestStatus = 'in_progress' | 'waiting_merge' | 'completed' | 'cancelled';
+export type DocType = 'university_research' | 'report' | 'thesis_plan' | 'graduation_thesis' | 'other';
+export type CitationStyle = 'none' | 'apa' | 'mla' | 'chicago' | 'harvard';
+export type FontChoice = 'default' | 'traditional_arabic' | 'amiri' | 'cairo' | 'times_new_roman' | 'arial';
+export type LineSpacing = 'default' | '1.0' | '1.15' | '1.5' | '2.0';
+export type ThesisDegree = 'bachelor' | 'master' | 'phd';
+export type ThesisStatus = 'new' | 'contacted' | 'in_progress' | 'closed';
 
-export const ALLOWED_EXTENSIONS = ['pdf', 'doc', 'docx'] as const;
+export interface FormattingPrefs {
+  docType: DocType;
+  citationStyle: CitationStyle;
+  fontChoice: FontChoice;
+  lineSpacing: LineSpacing;
+  formattingNotes: string;
+}
+
+export const ALLOWED_EXTENSIONS = ['pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg', 'webp'] as const;
 export const ALLOWED_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const;
+export const ALLOWED_FILE_ACCEPT = '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp';
+
+export function isImageFile(file: { contentType?: string; name?: string }): boolean {
+  if (file.contentType?.startsWith('image/')) return true;
+  const ext = (file.name || '').split('.').pop()?.toLowerCase() || '';
+  return ALLOWED_IMAGE_EXTENSIONS.includes(ext as (typeof ALLOWED_IMAGE_EXTENSIONS)[number]);
+}
+
+export function getDocTypeLabel(v: string | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  const map: Record<string, [string, string]> = {
+    university_research: ['بحث جامعي', 'University research'],
+    report: ['تقرير أكاديمي', 'Academic report'],
+    thesis_plan: ['خطة رسالة', 'Thesis proposal'],
+    graduation_thesis: ['مذكرة تخرج', 'Graduation thesis'],
+    other: ['مستند آخر', 'Other document']
+  };
+  const e = map[v || 'other'] || map.other;
+  return ar ? e[0] : e[1];
+}
+
+export function getCitationLabel(v: string | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  const map: Record<string, [string, string]> = {
+    none: ['بدون توثيق محدد', 'No specific style'],
+    apa: ['APA 7', 'APA 7'],
+    mla: ['MLA 9', 'MLA 9'],
+    chicago: ['Chicago', 'Chicago'],
+    harvard: ['Harvard', 'Harvard']
+  };
+  const e = map[v || 'none'] || map.none;
+  return ar ? e[0] : e[1];
+}
+
+export function getFontLabel(v: string | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  const map: Record<string, [string, string]> = {
+    default: ['خط قياسي مناسب', 'Standard default'],
+    traditional_arabic: ['Traditional Arabic', 'Traditional Arabic'],
+    amiri: ['Amiri (أميري)', 'Amiri'],
+    cairo: ['Cairo (كايرو)', 'Cairo'],
+    times_new_roman: ['Times New Roman', 'Times New Roman'],
+    arial: ['Arial', 'Arial']
+  };
+  const e = map[v || 'default'] || map.default;
+  return ar ? e[0] : e[1];
+}
+
+export function getSpacingLabel(v: string | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  if (!v || v === 'default') return ar ? 'تباعد قياسي' : 'Default spacing';
+  return ar ? `تباعد ${v}` : `${v} spacing`;
+}
+
+export function getDegreeLabel(v: string | undefined, lang: Language): string {
+  const ar = lang === 'ar';
+  const map: Record<string, [string, string]> = {
+    bachelor: ['ليسانس / بكالوريوس', 'Bachelor'],
+    master: ['ماستر / ماجستير', 'Master'],
+    phd: ['دكتوراه', 'PhD']
+  };
+  const e = map[v || 'master'] || map.master;
+  return ar ? e[0] : e[1];
+}
+
+export function getThesisStatusLabel(v: ThesisStatus | string, lang: Language): string {
+  const ar = lang === 'ar';
+  const map: Record<string, [string, string]> = {
+    new: ['جديد', 'New'],
+    contacted: ['تم التواصل', 'Contacted'],
+    in_progress: ['قيد التجهيز', 'In progress'],
+    closed: ['مغلق', 'Closed']
+  };
+  const e = map[v] || map.new;
+  return ar ? e[0] : e[1];
+}
+
+export function formatCountdown(expiresAt: string, lang: Language): { label: string; level: 'ok' | 'warn' | 'urgent' | 'expired' } {
+  const diff = Date.parse(expiresAt) - Date.now();
+  const ar = lang === 'ar';
+  if (!Number.isFinite(diff) || diff <= 0) {
+    return { label: ar ? 'انتهت مدة الاحتفاظ (48 ساعة)' : '48h retention ended', level: 'expired' };
+  }
+  const totalMinutes = Math.ceil(diff / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const label = ar
+    ? hours > 0
+      ? `يُحذف بعد ${hours} س و${mins} د`
+      : `يُحذف بعد ${mins} دقيقة`
+    : hours > 0
+      ? `Deletes in ${hours}h ${mins}m`
+      : `Deletes in ${mins}m`;
+  if (diff <= 3_600_000) return { label, level: 'urgent' };
+  if (diff <= 6 * 3_600_000) return { label, level: 'warn' };
+  return { label, level: 'ok' };
+}
 export const MAX_FILES = 10;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file
 export const MAX_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB total
@@ -86,6 +197,17 @@ export interface AccountRequestDTO {
   createdAt: string;
   expiresAt: string;
   activeWaitUntil: string | null;
+  docType?: DocType;
+  citationStyle?: CitationStyle;
+  fontChoice?: FontChoice;
+  lineSpacing?: LineSpacing;
+  formattingNotes?: string;
+  rating?: number | null;
+  feedbackComment?: string;
+  ratedAt?: string | null;
+  revisionCount?: number;
+  revisionNote?: string;
+  revisionRequestedAt?: string | null;
   files: FileDTO[];
   additions: AdditionDTO[];
   deliverables: FileDTO[];
@@ -127,9 +249,37 @@ export interface AdminRequestDTO {
   notificationError: string | null;
   notificationAttempts: number;
   clientLanguage: Language;
+  docType?: DocType;
+  citationStyle?: CitationStyle;
+  fontChoice?: FontChoice;
+  lineSpacing?: LineSpacing;
+  formattingNotes?: string;
+  rating?: number | null;
+  feedbackComment?: string;
+  ratedAt?: string | null;
+  revisionCount?: number;
+  revisionNote?: string;
+  revisionRequestedAt?: string | null;
   files: FileDTO[];
   additions: AdminAdditionDTO[];
   deliverables: FileDTO[];
+}
+
+export interface ThesisInquiryDTO {
+  id: string;
+  studentId: string | null;
+  code: string;
+  firstName: string;
+  lastName: string;
+  name: string;
+  whatsapp: string;
+  degree: ThesisDegree;
+  topic: string;
+  notes: string;
+  status: ThesisStatus;
+  clientLanguage: Language;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AdminStudentDTO {
@@ -157,11 +307,12 @@ export interface AdminStatsDTO {
   additions: number;
   unreadSupport: number;
   overdueExpired: number;
+  thesisNew?: number;
 }
 
 export interface AdminNotificationDTO {
   id: string;
-  kind: 'new_request' | 'new_addition' | 'support_message';
+  kind: 'new_request' | 'new_addition' | 'support_message' | 'revision_requested' | 'thesis_inquiry';
   studentId: string;
   studentName: string;
   requestId: string | null;
@@ -172,6 +323,7 @@ export interface AdminNotificationDTO {
 
 export interface AdminListResponse {
   students: AdminStudentDTO[];
+  thesisInquiries?: ThesisInquiryDTO[];
   notifications?: AdminNotificationDTO[];
   mailConfigured?: boolean;
   stats: AdminStatsDTO;
@@ -278,8 +430,8 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
       'Too many attempts right now. Please wait a moment and try again.'
     ],
     unsupported_file_type: [
-      `نوع الملف غير مدعوم${suffix}. الصيغ المقبولة فقط: PDF وDOC وDOCX.`,
-      `Unsupported file format${suffix}. Only PDF, DOC, and DOCX files are accepted.`
+      `نوع الملف غير مدعوم${suffix}. الصيغ المقبولة فقط: PDF وDOC وDOCX وصور PNG وJPG وWebP.`,
+      `Unsupported file format${suffix}. Only PDF, DOC, DOCX, PNG, JPG, and WebP files are accepted.`
     ],
     avatar_required: [
       'يرجى رفع صورة شخصية يظهر فيها وجهك بوضوح قبل إنشاء الحساب.',
@@ -381,6 +533,34 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
     save_failed: [
       'تعذر حفظ البيانات حالياً. يرجى المحاولة مرة أخرى.',
       'Could not save data right now. Please try again.'
+    ],
+    invalid_whatsapp: [
+      'يرجى إدخال رقم واتساب صحيح (مثال: 201001234567+).',
+      'Please enter a valid WhatsApp number (e.g. +201001234567).'
+    ],
+    invalid_degree: [
+      'يرجى اختيار الدرجة العلمية (ليسانس، ماستر، أو دكتوراه).',
+      'Please choose your degree level (Bachelor, Master, or PhD).'
+    ],
+    invalid_topic: [
+      'يرجى كتابة موضوع المذكرة (3 أحرف على الأقل).',
+      'Please enter your thesis topic (at least 3 characters).'
+    ],
+    invalid_rating: [
+      'يرجى اختيار تقييم من 1 إلى 5 نجوم.',
+      'Please choose a rating between 1 and 5 stars.'
+    ],
+    revision_note_required: [
+      'يرجى كتابة وصف مختصر للتعديل المطلوب.',
+      'Please write a short description of the requested minor edit.'
+    ],
+    revision_limit_reached: [
+      'تم استخدام طلب التعديل البسيط المسموح لهذا الطلب مسبقاً.',
+      'The single minor revision allowed for this request has already been used.'
+    ],
+    not_delivered: [
+      'يتاح التقييم وطلب التعديل بعد تسليم العمل المنجز فقط.',
+      'Rating and minor revision are only available after the request is delivered.'
     ]
   };
 
@@ -559,6 +739,69 @@ export function fetchAccountFileUrl(token: string, fileId: string, mode: 'downlo
   );
 }
 
+export function rateRequest(token: string, requestId: string, rating: number, comment: string) {
+  return authFetch<{ ok: boolean; rating: number; comment: string; ratedAt: string }>('/api/account', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'rate_request', requestId, rating, comment })
+  });
+}
+
+export function requestRevision(token: string, requestId: string, note: string) {
+  return authFetch<{ ok: boolean; revisionCount: number; revisionNote: string; revisionRequestedAt: string; status: RequestStatus }>(
+    '/api/account',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ action: 'request_revision', requestId, note })
+    }
+  );
+}
+
+export async function getPushPublicKey(): Promise<{ enabled: boolean; publicKey: string | null }> {
+  try {
+    const res = await fetch('/api/account?action=push_key');
+    if (!res.ok) return { enabled: false, publicKey: null };
+    return (await res.json()) as { enabled: boolean; publicKey: string | null };
+  } catch {
+    return { enabled: false, publicKey: null };
+  }
+}
+
+export function savePushSubscription(token: string, subscription: PushSubscriptionJSON) {
+  return authFetch<{ ok: boolean }>('/api/account', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'save_push_subscription', subscription })
+  });
+}
+
+export function removePushSubscription(token: string, endpoint: string) {
+  return authFetch<{ ok: boolean }>('/api/account', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'remove_push_subscription', endpoint })
+  });
+}
+
+export function submitThesisInquiry(
+  payload: {
+    first: string;
+    last: string;
+    whatsapp: string;
+    degree: ThesisDegree;
+    topic: string;
+    notes: string;
+    lang: Language;
+    website: string;
+  },
+  accessToken?: string | null
+) {
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined;
+  return postJson<{ ok: boolean; code: string; id: string; createdAt: string }>(
+    '/api/thesis',
+    payload,
+    headers
+  );
+}
+
 // --- Request Submission & Additions (Auth required) ---
 export async function submitRequestFlow(
   accessToken: string,
@@ -568,6 +811,7 @@ export async function submitRequestFlow(
     lang: Language;
     website: string;
     files: File[];
+    prefs?: Partial<FormattingPrefs>;
   },
   onPhase?: (phaseIndex: 0 | 1 | 2) => void
 ): Promise<SubmitResult> {
@@ -592,6 +836,11 @@ export async function submitRequestFlow(
       consent: payload.consent,
       lang: payload.lang,
       website: payload.website,
+      docType: payload.prefs?.docType || 'other',
+      citationStyle: payload.prefs?.citationStyle || 'none',
+      fontChoice: payload.prefs?.fontChoice || 'default',
+      lineSpacing: payload.prefs?.lineSpacing || 'default',
+      formattingNotes: payload.prefs?.formattingNotes || '',
       files: payload.files.map(f => ({
         name: f.name,
         size: f.size,
@@ -796,6 +1045,20 @@ export function deleteRequestRecord(token: string, requestId: string) {
     token,
     { method: 'DELETE' }
   );
+}
+
+export function updateThesisStatus(token: string, thesisId: string, status: ThesisStatus) {
+  return authFetch<{ ok: boolean; id: string; status: ThesisStatus; updatedAt: string }>('/api/admin', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'update_thesis_status', thesisId, status })
+  });
+}
+
+export function deleteThesisInquiry(token: string, thesisId: string) {
+  return authFetch<{ ok: boolean; id: string }>('/api/admin', token, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'delete_thesis', thesisId })
+  });
 }
 
 export function runAdminCleanup(token: string, dryRun = false) {

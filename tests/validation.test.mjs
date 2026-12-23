@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  generateThesisCode,
   generateTrackingCode,
   getFileExtension,
   sanitizeFilename,
   signUploadToken,
+  THESIS_CODE_REGEX,
   TRACKING_CODE_REGEX,
   validateAvatarBase64,
   validateBase64Files,
   validateFileManifest,
+  validateFormattingPrefs,
   validatePrepareRequest,
+  validatePushSubscription,
+  validateRatingInput,
+  validateRevisionInput,
   validateSignupInput,
   validateSupportMessage,
+  validateThesisInquiry,
   verifyFileMagicBytes,
   verifyImageMagicBytes,
   verifyUploadToken
@@ -125,4 +132,60 @@ test('HMAC upload token validates signature, scope, and expiry', () => {
   assert.ok(verifyUploadToken(tok, secret, { scope: 'request_complete', requestId: 'req-1' }));
   assert.equal(verifyUploadToken(tok, secret, { scope: 'request_complete', requestId: 'req-2' }), null);
   assert.equal(verifyUploadToken(tok, 'wrong-secret', { scope: 'request_complete', requestId: 'req-1' }), null);
+});
+
+test('reference images PNG/JPG/WebP pass magic byte verification in doc uploads', () => {
+  assert.equal(verifyFileMagicBytes('png', PNG_BYTES), true);
+  assert.equal(verifyFileMagicBytes('jpg', JPG_BYTES), true);
+  assert.equal(verifyFileMagicBytes('jpeg', JPG_BYTES), true);
+  assert.equal(verifyFileMagicBytes('webp', WEBP_BYTES), true);
+  assert.equal(verifyFileMagicBytes('png', Buffer.from('not an image')), false);
+  const manifest = validateFileManifest([{ name: 'notes.png', size: 1024 }, { name: 'page.jpg', size: 2048 }], false);
+  assert.equal(manifest.error, undefined);
+  assert.equal(manifest.files.length, 2);
+});
+
+test('formatting preferences, rating, revision, thesis inquiry, and push validation', () => {
+  for (let i = 0; i < 20; i++) {
+    assert.match(generateThesisCode(), THESIS_CODE_REGEX);
+  }
+  const prefs = validateFormattingPrefs({
+    docType: 'thesis_plan',
+    citationStyle: 'apa',
+    fontChoice: 'cairo',
+    lineSpacing: '1.5',
+    formattingNotes: 'هوامش 2.5 سم'
+  });
+  assert.equal(prefs.docType, 'thesis_plan');
+  assert.equal(prefs.citationStyle, 'apa');
+  assert.equal(prefs.fontChoice, 'cairo');
+  assert.equal(prefs.lineSpacing, '1.5');
+  assert.equal(prefs.formattingNotes, 'هوامش 2.5 سم');
+
+  const fallback = validateFormattingPrefs({ docType: 'bad', citationStyle: 'bad' });
+  assert.equal(fallback.docType, 'other');
+  assert.equal(fallback.citationStyle, 'none');
+
+  assert.equal(validateRatingInput({ rating: 0 }).error, 'invalid_rating');
+  assert.equal(validateRatingInput({ rating: 6 }).error, 'invalid_rating');
+  assert.equal(validateRatingInput({ rating: 5, comment: 'ممتاز' }).data.rating, 5);
+
+  assert.equal(validateRevisionInput({ note: 'x' }).error, 'revision_note_required');
+  assert.equal(validateRevisionInput({ note: 'تعديل رقم الصفحة الأولى' }).data.note, 'تعديل رقم الصفحة الأولى');
+
+  const badWa = validateThesisInquiry({ first: 'أحمد', last: 'علي', whatsapp: '123', degree: 'master', topic: 'الذكاء الاصطناعي' });
+  assert.equal(badWa.error, 'invalid_whatsapp');
+  const badDeg = validateThesisInquiry({ first: 'أحمد', last: 'علي', whatsapp: '+201001234567', degree: 'diploma', topic: 'الذكاء الاصطناعي' });
+  assert.equal(badDeg.error, 'invalid_degree');
+  const okThesis = validateThesisInquiry({ first: 'أحمد', last: 'علي', whatsapp: '+20 100 123 4567', degree: 'phd', topic: 'تطوير التعليم الجامعي' });
+  assert.equal(okThesis.error, undefined);
+  assert.equal(okThesis.data.degree, 'phd');
+
+  const badPush = validatePushSubscription({ endpoint: 'http://insecure.local/push' });
+  assert.ok(badPush.error);
+  const okPush = validatePushSubscription({
+    endpoint: 'https://fcm.googleapis.com/fcm/send/sample-endpoint-123456',
+    keys: { p256dh: 'B'.repeat(40), auth: 'A'.repeat(16) }
+  });
+  assert.equal(okPush.error, undefined);
 });

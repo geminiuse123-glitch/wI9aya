@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin/
+Disallow: /account
+Disallow: /account/
+Disallow: /api/
+
+Sitemap: https://www.wi9ayah.pro/sitemap.xml

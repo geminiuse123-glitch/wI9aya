@@ -13,7 +13,11 @@ import {
 export const ALLOWED_MIME_TYPES = {
   pdf: 'application/pdf',
   doc: 'application/msword',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp'
 };
 
 export const ALLOWED_IMAGE_TYPES = {
@@ -23,7 +27,14 @@ export const ALLOWED_IMAGE_TYPES = {
   webp: 'image/webp'
 };
 
+export const VALID_DOC_TYPES = ['university_research', 'report', 'thesis_plan', 'graduation_thesis', 'other'];
+export const VALID_CITATION_STYLES = ['none', 'apa', 'mla', 'chicago', 'harvard'];
+export const VALID_FONTS = ['default', 'traditional_arabic', 'amiri', 'cairo', 'times_new_roman', 'arial'];
+export const VALID_SPACINGS = ['default', '1.0', '1.15', '1.5', '2.0'];
+export const VALID_DEGREES = ['bachelor', 'master', 'phd'];
+
 export const TRACKING_CODE_REGEX = /^WIQ-[A-Z0-9]{6}$/;
+export const THESIS_CODE_REGEX = /^THS-[A-Z0-9]{6}$/;
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -32,6 +43,10 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export function generateTrackingCode() {
   return 'WIQ-' + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
+}
+
+export function generateThesisCode() {
+  return 'THS-' + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
 }
 
 export function normalizeTrackingCode(value) {
@@ -86,6 +101,10 @@ export function verifyFileMagicBytes(ext, bytes) {
     const b0 = buf[0], b1 = buf[1], b2 = buf[2], b3 = buf[3];
     if (b0 !== 0x50 || b1 !== 0x4b) return false;
     return (b2 === 0x03 && b3 === 0x04) || (b2 === 0x05 && b3 === 0x06) || (b2 === 0x07 && b3 === 0x08);
+  }
+
+  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp') {
+    return verifyImageMagicBytes(ext, buf);
   }
 
   return false;
@@ -337,6 +356,81 @@ export function validateSupportMessage(body) {
   return { data: { body: text } };
 }
 
+export function validateFormattingPrefs(body) {
+  const docType = VALID_DOC_TYPES.includes(body?.docType) ? body.docType : 'other';
+  const citationStyle = VALID_CITATION_STYLES.includes(body?.citationStyle) ? body.citationStyle : 'none';
+  const fontChoice = VALID_FONTS.includes(body?.fontChoice) ? body.fontChoice : 'default';
+  const lineSpacing = VALID_SPACINGS.includes(body?.lineSpacing) ? body.lineSpacing : 'default';
+  const formattingNotes = String(body?.formattingNotes ?? '').trim().slice(0, 2000);
+  return { docType, citationStyle, fontChoice, lineSpacing, formattingNotes };
+}
+
+export function validateRatingInput(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  const requestId = String(body.requestId ?? '').trim();
+  const rating = Number(body.rating);
+  const comment = String(body.comment ?? '').trim().slice(0, 1000);
+  if (!UUID_REGEX.test(requestId)) return { error: 'invalid_request_id' };
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return { error: 'invalid_rating' };
+  return { data: { requestId, rating, comment } };
+}
+
+export function validateRevisionInput(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  const requestId = String(body.requestId ?? '').trim();
+  const note = String(body.note ?? '').trim();
+  if (!UUID_REGEX.test(requestId)) return { error: 'invalid_request_id' };
+  if (!note) return { error: 'revision_note_required' };
+  if (note.length > 2000) return { error: 'text_too_long' };
+  return { data: { requestId, note } };
+}
+
+export function validateThesisInquiry(body) {
+  if (!body || typeof body !== 'object') return { error: 'invalid_request' };
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    return { error: 'invalid_request' };
+  }
+  const first = String(body.first ?? '').trim();
+  const last = String(body.last ?? '').trim();
+  const rawWhatsapp = String(body.whatsapp ?? '').trim();
+  const cleanDigits = rawWhatsapp.replace(/[^\d+]/g, '');
+  const digitsOnly = cleanDigits.replace(/\D/g, '');
+  const degree = String(body.degree ?? '').trim();
+  const topic = String(body.topic ?? '').trim();
+  const notes = String(body.notes ?? '').trim().slice(0, 2000);
+  const lang = body.lang === 'en' ? 'en' : 'ar';
+
+  if (!first || !last) return { error: 'missing_name' };
+  if (first.length > 100 || last.length > 100) return { error: 'invalid_name' };
+  if (digitsOnly.length < 7 || digitsOnly.length > 16 || cleanDigits.length > 32) return { error: 'invalid_whatsapp' };
+  if (!VALID_DEGREES.includes(degree)) return { error: 'invalid_degree' };
+  if (topic.length < 3 || topic.length > 500) return { error: 'invalid_topic' };
+
+  return {
+    data: {
+      first,
+      last,
+      whatsapp: cleanDigits,
+      degree,
+      topic,
+      notes,
+      lang
+    }
+  };
+}
+
+export function validatePushSubscription(body) {
+  const sub = body?.subscription;
+  if (!sub || typeof sub !== 'object') return { error: 'invalid_subscription' };
+  const endpoint = String(sub.endpoint ?? '').trim();
+  const p256dh = String(sub.keys?.p256dh ?? '').trim();
+  const auth = String(sub.keys?.auth ?? '').trim();
+  if (!endpoint.startsWith('https://') || endpoint.length > 2048) return { error: 'invalid_subscription' };
+  if (p256dh.length < 10 || p256dh.length > 512) return { error: 'invalid_subscription' };
+  if (auth.length < 6 || auth.length > 256) return { error: 'invalid_subscription' };
+  return { data: { endpoint, p256dh, auth } };
+}
+
 export function validatePrepareRequest(body, { requireIdentity = true, allowPaid = false } = {}) {
   if (!body || typeof body !== 'object') return { error: 'invalid_request' };
   if (typeof body.website === 'string' && body.website.trim().length > 0) {
@@ -363,6 +457,8 @@ export function validatePrepareRequest(body, { requireIdentity = true, allowPaid
   const manifest = validateFileManifest(body.files, Boolean(text));
   if (manifest.error) return { error: manifest.error };
 
+  const prefs = validateFormattingPrefs(body);
+
   return {
     data: {
       first,
@@ -372,6 +468,7 @@ export function validatePrepareRequest(body, { requireIdentity = true, allowPaid
       text,
       service,
       lang,
+      ...prefs,
       files: manifest.files
     }
   };
@@ -403,6 +500,8 @@ export function validateDirectRequest(body, { requireIdentity = true, allowPaid 
   const parsedFiles = validateBase64Files(body.files, Boolean(text));
   if (parsedFiles.error) return { error: parsedFiles.error };
 
+  const prefs = validateFormattingPrefs(body);
+
   return {
     data: {
       first,
@@ -412,6 +511,7 @@ export function validateDirectRequest(body, { requireIdentity = true, allowPaid 
       text,
       service,
       lang,
+      ...prefs,
       files: parsedFiles.files
     }
   };
