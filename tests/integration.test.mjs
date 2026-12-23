@@ -366,6 +366,10 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
   const adminList = await invoke(admin, { method: 'GET', headers: { authorization: 'Bearer admin-jwt' } });
   assert.equal(adminList.status, 200);
   assert.equal(adminList.body.stats.unreadSupport, 1);
+  assert.ok(Array.isArray(adminList.body.notifications));
+  assert.equal(adminList.body.notifications.some(n => n.kind === 'new_request' && n.trackingCode === prep.body.code), true);
+  assert.equal(adminList.body.notifications.some(n => n.kind === 'new_addition' && n.trackingCode === prep.body.code), true);
+  assert.equal(adminList.body.notifications.some(n => n.kind === 'support_message'), true);
   const stuCard = adminList.body.students.find(s => s.email === 'ahmed@student.edu');
   assert.ok(stuCard.avatarUrl); // signed avatar URL returned!
 

@@ -1,6 +1,6 @@
 import './style.css';
 import { clearAccountPolling, renderAccount } from './account';
-import { renderAdmin } from './admin';
+import { clearAdminPolling, renderAdmin } from './admin';
 import { mountBottomNav, unmountBottomNav } from './nav';
 import { renderStaticPage, type StaticPageId } from './pages';
 import {
@@ -347,6 +347,7 @@ function getRoute(): 'home' | 'account' | 'admin' | StaticPageId {
 
 function navigatePath(target: string) {
   clearAccountPolling();
+  clearAdminPolling();
   const normalized = target.startsWith('/') ? target : `/${target}`;
   if (location.pathname !== normalized || location.hash) {
     history.pushState(null, '', normalized);
@@ -481,6 +482,7 @@ function render() {
   }
 
   if (route === 'account') {
+    clearAdminPolling();
     setRobotsMeta(true);
     const notice = pendingAuthNotice;
     pendingAuthNotice = '';
@@ -507,6 +509,7 @@ function render() {
 
   if (route === 'about' || route === 'privacy' || route === 'terms' || route === 'faq') {
     clearAccountPolling();
+    clearAdminPolling();
     setRobotsMeta(false);
     mountAppBottomNav('none');
     renderStaticPage({
@@ -525,6 +528,7 @@ function render() {
   }
 
   clearAccountPolling();
+  clearAdminPolling();
   setRobotsMeta(false);
   mountAppBottomNav('home');
 

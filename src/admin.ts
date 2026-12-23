@@ -14,11 +14,27 @@ import {
   validateSelectedFiles,
   type AdminFileDTO,
   type AdminListResponse,
+  type AdminNotificationDTO,
+  type AdminRequestDTO,
+  type AdminStudentDTO,
   type Language,
   type RequestStatus,
   type SupportMessageDTO
 } from './api';
 import { supabase } from './supabase';
+
+const SEEN_STORAGE_KEY = 'wi9ayah_admin_seen_notifs_v1';
+const SOUND_STORAGE_KEY = 'wi9ayah_admin_sound_enabled_v1';
+const POLL_INTERVAL_MS = 15_000;
+
+let adminPollTimer: number | undefined;
+
+export function clearAdminPolling() {
+  if (adminPollTimer !== undefined) {
+    window.clearInterval(adminPollTimer);
+    adminPollTimer = undefined;
+  }
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -42,9 +58,9 @@ function formatDateTime(iso: string, lang: Language): string {
   }
 }
 
-function avatarNode(avatarUrl: string | null, name: string): HTMLElement {
+function avatarNode(avatarUrl: string | null, name: string, sizeClass = 'avatar-md'): HTMLElement {
   if (avatarUrl) {
-    const img = el('img', undefined, 'avatar avatar-md');
+    const img = el('img', undefined, `avatar ${sizeClass}`);
     img.src = avatarUrl;
     img.alt = name;
     return img;
@@ -56,7 +72,108 @@ function avatarNode(avatarUrl: string | null, name: string): HTMLElement {
     .map(p => p[0])
     .join('')
     .toUpperCase();
-  return el('span', initials || 'W', 'avatar avatar-fallback avatar-md');
+  return el('span', initials || 'W', `avatar avatar-fallback ${sizeClass}`);
+}
+
+function fileExtTag(file: AdminFileDTO): { ext: string; tone: string } {
+  const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
+  if (ext === 'PDF') return { ext: 'PDF', tone: 'pdf' };
+  if (ext === 'DOC' || ext === 'DOCX') return { ext, tone: 'doc' };
+  return { ext: ext.slice(0, 4), tone: 'generic' };
+}
+
+function folderSvg(accent: 'student' | 'request' | 'merge' | 'done' | 'expired'): string {
+  const colors = {
+    student: ['#1e7a6d', '#14554b', '#d9b266'],
+    request: ['#2a7d72', '#17574d', '#e5c17a'],
+    merge: ['#c48a2c', '#93641a', '#f2d38d'],
+    done: ['#1f8054', '#145b3a', '#a8ddb8'],
+    expired: ['#9b443b', '#702d26', '#e4b3ad']
+  }[accent];
+  return `<svg class="folder-svg" viewBox="0 0 88 70" fill="none" aria-hidden="true">
+    <path d="M4 14a8 8 0 0 1 8-8h22l8 9h34a8 8 0 0 1 8 8v33a8 8 0 0 1-8 8H12a8 8 0 0 1-8-8V14z" fill="${colors[1]}"/>
+    <rect x="10" y="18" width="68" height="22" rx="4" fill="#fffdf6" opacity="0.92"/>
+    <path d="M4 26a6 6 0 0 1 6-6h68a6 6 0 0 1 6 6v30a8 8 0 0 1-8 8H12a8 8 0 0 1-8-8V26z" fill="${colors[0]}"/>
+    <path d="M12 24h64" stroke="${colors[2]}" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+  </svg>`;
+}
+
+function bellSvg(): string {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+    <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+  </svg>`;
+}
+
+function gridSvg(): string {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+    <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+  </svg>`;
+}
+
+function listSvg(): string {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>
+  </svg>`;
+}
+
+function loadSeenIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SEEN_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenIds(ids: Set<string>) {
+  try {
+    const compact = [...ids].slice(-400);
+    localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(compact));
+  } catch { /* ignore storage errors */ }
+}
+
+function loadSoundPref(): boolean {
+  try {
+    const raw = localStorage.getItem(SOUND_STORAGE_KEY);
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+function saveSoundPref(enabled: boolean) {
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, enabled ? '1' : '0');
+  } catch { /* ignore */ }
+}
+
+function playNotificationChime() {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const playTone = (freq: number, startOffset: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + dur + 0.02);
+    };
+    playTone(660, 0, 0.16);
+    playTone(880, 0.14, 0.24);
+    window.setTimeout(() => { void ctx.close().catch(() => {}); }, 600);
+  } catch { /* ignore autoplay restrictions */ }
 }
 
 export async function renderAdmin(
@@ -66,11 +183,15 @@ export async function renderAdmin(
   toggleLanguage: () => void,
   goHome: () => void
 ) {
+  clearAdminPolling();
   const ar = lang === 'ar';
+  const baseTitle = ar ? 'WI9AYAH PRO | إدارة طلبات الطلاب' : 'WI9AYAH PRO | Admin Dashboard';
+  document.title = baseTitle;
+
   const t = ar
     ? {
-        title: 'إدارة طلبات الطلاب والحسابات',
-        subtitle: 'بطاقات الطلاب، الملفات المستلمة والمسلّمة، والرد المباشر على رسائل الدعم.',
+        title: 'إدارة الملفات والطلاب',
+        subtitle: 'مجلدات مرتبة لكل طالب وطلب كسطح المكتب، مع إشعارات فورية عند وصول أي ملف أو رسالة.',
         home: 'العودة للموقع',
         signInTitle: 'دخول الموظفين المخوّلين',
         signInHint: 'هذه الصفحة مخصصة لفريق العمل المصرح له فقط.',
@@ -80,7 +201,7 @@ export async function renderAdmin(
         signingIn: 'جارٍ التحقق...',
         signOut: 'تسجيل الخروج',
         notConfigured: 'إعداد Supabase غير متوفر في هذه البيئة.',
-        search: 'ابحث بالاسم أو البريد أو رقم الطلب أو النص أو اسم الملف',
+        search: 'ابحث باسم الطالب أو رقم الطلب أو اسم الملف...',
         allStatuses: 'جميع الحسابات والحالات',
         unreadSupportFilter: 'رسائل دعم غير مقروءة',
         inProgress: 'قيد التنفيذ',
@@ -88,17 +209,23 @@ export async function renderAdmin(
         completed: 'جاهز للتسليم',
         cancelled: 'ملغى',
         refresh: 'تحديث',
-        loading: 'جارٍ تحميل البيانات...',
-        students: 'الحسابات والطلاب',
+        loading: 'جارٍ تحميل المجلدات...',
+        students: 'مجلدات الطلاب',
         requests: 'الطلبات',
         files: 'الملفات',
-        unreadSupport: 'رسائل غير مقروءة',
+        unreadNotifs: 'إشعارات جديدة',
+        viewFolders: 'مجلدات',
+        viewList: 'قائمة',
+        rootFolder: 'جميع الطلاب',
+        back: 'رجوع',
         request: 'الطلب',
         free: 'تنسيق مجاني',
         paid: 'خدمة متقدمة',
         registered: 'حساب مسجل',
+        newBadge: 'جديد',
         text: 'النص المرفق',
         submittedFiles: 'الملفات المرسلة من الطالب',
+        additionsTitle: 'الإضافات (انتظار الدمج)',
         deliveredFiles: 'الملفات المسلّمة للطالب',
         deliverSectionTitle: 'تسليم الملف المنجز للطالب',
         deliveryNotePlaceholder: 'ملاحظة اختيارية تظهر للطالب مع العمل المنجز...',
@@ -106,16 +233,15 @@ export async function renderAdmin(
         delivering: 'جارٍ الرفع والتسليم...',
         deliveredOk: 'تم تسليم الملف للطالب وتحديث حالة الطلب إلى "جاهز للتسليم".',
         supportTitle: 'محادثة الدعم المباشر',
-        supportUnreadBadge: 'رسائل جديدة',
-        supportOpen: 'فتح المحادثة والرد',
+        supportUnreadBadge: 'رسالة جديدة',
         supportPlaceholder: 'اكتب رد الدعم للطالب...',
         supportSend: 'إرسال الرد',
         supportEmpty: 'لا توجد رسائل دعم لهذا الطالب بعد.',
         studentLabel: 'الطالب',
         staffLabel: 'فريق وقاية',
-        noRequests: 'لا توجد طلبات حالياً لهذا الحساب.',
-        empty: 'لا توجد حسابات أو طلبات مسجلة حالياً.',
-        noMatches: 'لا توجد نتائج مطابقة للبحث.',
+        noRequests: 'هذا المجلد فارغ حالياً (لا توجد طلبات بعد).',
+        empty: 'لا توجد مجلدات أو طلبات مسجلة حالياً.',
+        noMatches: 'لا توجد مجلدات أو ملفات مطابقة للبحث.',
         download: 'تنزيل',
         view: 'عرض',
         downloading: 'جارٍ التجهيز...',
@@ -123,23 +249,38 @@ export async function renderAdmin(
         deleteConfirm: 'هل تريد حذف هذا الطلب وجميع ملفاته نهائياً من قاعدة البيانات والتخزين؟',
         createdAt: 'تاريخ الإرسال',
         expiresAt: 'موعد الحذف (48 ساعة)',
-        waitUntil: 'انتظار الدمج (حتى 24 ساعة)',
+        waitUntil: 'انتظار الدمج حتى',
         expiredBadge: 'منتهي الصلاحية',
         mailSent: 'أُرسل البريد',
         mailFailed: 'تعذر البريد',
         mailPending: 'بانتظار الإرسال',
         mailSkipped: 'محفوظ باللوحة',
-        mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا في لوحة التحكم. لتفعيل نسخ البريد أيضاً أضف RESEND_API_KEY وMAIL_FROM في Vercel.',
-        expandAll: 'توسيع الكل',
-        collapseAll: 'طي الكل',
+        mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا. لتفعيل نسخ البريد أيضاً أضف RESEND_API_KEY وMAIL_FROM في Vercel.',
         retryMail: 'إرسال بالبريد',
-        overduePrefix: 'توجد طلبات تجاوزت مدة الاحتفاظ (48 ساعة):',
+        overduePrefix: 'طلبات تجاوزت مدة الاحتفاظ (48 ساعة):',
         runCleanup: 'تشغيل الحذف الآن',
-        cleanupDone: 'اكتمل التنظيف:'
+        cleanupDone: 'اكتمل التنظيف:',
+        notifTitle: 'الإشعارات',
+        notifEmpty: 'لا توجد إشعارات جديدة حالياً.',
+        notifMarkAll: 'تحديد الكل كمقروء',
+        notifSoundOn: 'الصوت: مفعّل',
+        notifSoundOff: 'الصوت: صامت',
+        notifDesktopBtn: 'إشعارات المتصفح',
+        notifDesktopOn: 'إشعارات المتصفح: مفعّلة',
+        notifDesktopDenied: 'إشعارات المتصفح محظورة',
+        notifNewReq: (name: string, code: string, n: number) =>
+          n > 0 ? `طلب جديد (${n} ملفات) من ${name} · ${code}` : `طلب نصي جديد من ${name} · ${code}`,
+        notifNewAdd: (name: string, code: string, n: number) =>
+          n > 0 ? `إضافة جديدة (${n} ملفات) من ${name} · ${code}` : `إضافة نصية من ${name} · ${code}`,
+        notifNewMsg: (name: string) => `رسالة دعم جديدة من ${name}`,
+        notifOpen: 'فتح',
+        openFolderHint: 'افتح المجلد',
+        expandAll: 'توسيع الكل',
+        collapseAll: 'طي الكل'
       }
     : {
-        title: 'Student accounts & request management',
-        subtitle: 'Student cards, submitted & delivered files, and direct support replies.',
+        title: 'Desktop File Manager',
+        subtitle: 'Organized student & request folders with live notifications when new files or messages arrive.',
         home: 'Back to website',
         signInTitle: 'Authorized staff sign in',
         signInHint: 'This area is restricted to authorized personnel only.',
@@ -149,7 +290,7 @@ export async function renderAdmin(
         signingIn: 'Verifying...',
         signOut: 'Sign out',
         notConfigured: 'Supabase is not configured in this environment.',
-        search: 'Search by name, email, tracking code, text, or filename',
+        search: 'Search student, tracking code, or filename...',
         allStatuses: 'All accounts & statuses',
         unreadSupportFilter: 'Unread support messages',
         inProgress: 'In progress',
@@ -157,34 +298,39 @@ export async function renderAdmin(
         completed: 'Ready / Delivered',
         cancelled: 'Cancelled',
         refresh: 'Refresh',
-        loading: 'Loading data...',
-        students: 'Accounts & students',
+        loading: 'Loading folders...',
+        students: 'Student folders',
         requests: 'Requests',
         files: 'Files',
-        unreadSupport: 'Unread support',
+        unreadNotifs: 'New alerts',
+        viewFolders: 'Folders',
+        viewList: 'List',
+        rootFolder: 'All Students',
+        back: 'Back',
         request: 'Request',
         free: 'Free formatting',
         paid: 'Advanced service',
-        registered: 'Registered account',
+        registered: 'Registered',
+        newBadge: 'New',
         text: 'Attached text',
-        submittedFiles: 'Files submitted by student',
-        deliveredFiles: 'Files delivered to student',
+        submittedFiles: 'Submitted files',
+        additionsTitle: 'Additions (waiting merge)',
+        deliveredFiles: 'Delivered files',
         deliverSectionTitle: 'Deliver completed work',
-        deliveryNotePlaceholder: 'Optional note shown to the student with delivered files...',
+        deliveryNotePlaceholder: 'Optional note shown to the student...',
         deliverFilesBtn: 'Send delivery to student',
         delivering: 'Uploading & delivering...',
-        deliveredOk: 'Work delivered and request marked Ready / Delivered.',
+        deliveredOk: 'Work delivered and marked Ready / Delivered.',
         supportTitle: 'Direct support chat',
         supportUnreadBadge: 'new',
-        supportOpen: 'Open chat & reply',
         supportPlaceholder: 'Write a support reply...',
         supportSend: 'Send reply',
-        supportEmpty: 'No support messages from this student yet.',
+        supportEmpty: 'No support messages yet.',
         studentLabel: 'Student',
         staffLabel: 'WI9AYAH Support',
-        noRequests: 'No active requests for this account.',
-        empty: 'No accounts or requests stored yet.',
-        noMatches: 'No matching results.',
+        noRequests: 'This folder is empty (no requests yet).',
+        empty: 'No folders or requests yet.',
+        noMatches: 'No matching folders or files.',
         download: 'Download',
         view: 'View',
         downloading: 'Preparing...',
@@ -192,38 +338,62 @@ export async function renderAdmin(
         deleteConfirm: 'Permanently delete this request and all its files from database and storage?',
         createdAt: 'Submitted',
         expiresAt: '48h deletion target',
-        waitUntil: 'Merge wait (up to 24h)',
+        waitUntil: 'Merge wait until',
         expiredBadge: 'Expired',
         mailSent: 'Email sent',
         mailFailed: 'Email failed',
         mailPending: 'Email pending',
-        mailSkipped: 'Saved in dashboard',
+        mailSkipped: 'Saved here',
         mailBanner: 'All requests and files are saved here. To also send email copies, add RESEND_API_KEY and MAIL_FROM in Vercel.',
-        expandAll: 'Expand all',
-        collapseAll: 'Collapse all',
         retryMail: 'Send email',
         overduePrefix: 'Requests past 48h retention:',
         runCleanup: 'Run cleanup now',
-        cleanupDone: 'Cleanup completed:'
+        cleanupDone: 'Cleanup completed:',
+        notifTitle: 'Notifications',
+        notifEmpty: 'No new notifications right now.',
+        notifMarkAll: 'Mark all read',
+        notifSoundOn: 'Sound: On',
+        notifSoundOff: 'Sound: Muted',
+        notifDesktopBtn: 'Desktop alerts',
+        notifDesktopOn: 'Desktop alerts: On',
+        notifDesktopDenied: 'Desktop alerts blocked',
+        notifNewReq: (name: string, code: string, n: number) =>
+          n > 0 ? `New request (${n} files) from ${name} · ${code}` : `New text request from ${name} · ${code}`,
+        notifNewAdd: (name: string, code: string, n: number) =>
+          n > 0 ? `New addition (${n} files) from ${name} · ${code}` : `New text addition from ${name} · ${code}`,
+        notifNewMsg: (name: string) => `New support message from ${name}`,
+        notifOpen: 'Open',
+        openFolderHint: 'Open folder',
+        expandAll: 'Expand all',
+        collapseAll: 'Collapse all'
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <a class="brand" href="/" id="admin-brand">${logo}<span><strong>WI9AYAH <b>PRO</b></strong><small>ADMIN</small></span></a>
-    <div class="header-actions">
+    <div class="header-actions" id="admin-header-actions">
       <button class="secondary" id="admin-home" type="button">${t.home}</button>
       <button class="language" id="admin-language" type="button">${ar ? 'English' : 'العربية'}</button>
     </div>
   </div></header>
-  <main class="wrap admin-main" id="admin-body"></main>`;
+  <main class="wrap admin-main" id="admin-body"></main>
+  <div id="admin-toast-stack" class="toast-stack" aria-live="assertive" aria-atomic="true"></div>`;
 
-  root.querySelector('#admin-language')!.addEventListener('click', toggleLanguage);
-  root.querySelector('#admin-home')!.addEventListener('click', goHome);
+  root.querySelector('#admin-language')!.addEventListener('click', () => {
+    clearAdminPolling();
+    toggleLanguage();
+  });
+  root.querySelector('#admin-home')!.addEventListener('click', () => {
+    clearAdminPolling();
+    goHome();
+  });
   root.querySelector('#admin-brand')!.addEventListener('click', e => {
     e.preventDefault();
+    clearAdminPolling();
     goHome();
   });
 
   const body = root.querySelector<HTMLElement>('#admin-body')!;
+  const toastStack = root.querySelector<HTMLElement>('#admin-toast-stack')!;
 
   if (!supabase) {
     body.append(el('div', t.notConfigured, 'admin-alert warning'));
@@ -323,18 +493,62 @@ export async function renderAdmin(
   function renderDashboardView(container: HTMLElement, token: string, email: string) {
     container.replaceChildren();
 
-    const headerActions = root.querySelector('.header-actions')!;
-    if (!headerActions.querySelector('#admin-signout')) {
-      const signOutBtn = el('button', t.signOut, 'secondary');
-      signOutBtn.id = 'admin-signout';
-      signOutBtn.type = 'button';
-      signOutBtn.addEventListener('click', async () => {
-        await supabase!.auth.signOut().catch(() => {});
-        signOutBtn.remove();
-        renderLoginView(body);
-      });
-      headerActions.prepend(signOutBtn);
-    }
+    let viewMode: 'folders' | 'list' = 'folders';
+    let selectedStudentId: string | null = null;
+    let selectedRequestId: string | null = null;
+    let lastData: AdminListResponse | null = null;
+    let seenIds = loadSeenIds();
+    let knownNotifIds: Set<string> | null = null; // null on first fetch so we don't spam toasts
+    let soundEnabled = loadSoundPref();
+    let notifPanelOpen = false;
+    let isBusy = false;
+
+    const headerActions = root.querySelector('#admin-header-actions')!;
+    headerActions.querySelector('#admin-bell-wrap')?.remove();
+    headerActions.querySelector('#admin-signout')?.remove();
+
+    // Bell Notification Button + Popover
+    const bellWrap = el('div', undefined, 'notif-wrap');
+    bellWrap.id = 'admin-bell-wrap';
+    const bellBtn = el('button', undefined, 'secondary notif-bell');
+    bellBtn.type = 'button';
+    bellBtn.setAttribute('aria-label', t.notifTitle);
+    bellBtn.innerHTML = bellSvg();
+    const bellBadge = el('span', '0', 'notif-badge hidden');
+    bellBtn.append(bellBadge);
+
+    const notifPanel = el('section', undefined, 'notif-panel hidden');
+    notifPanel.setAttribute('aria-label', t.notifTitle);
+    bellWrap.append(bellBtn, notifPanel);
+
+    const signOutBtn = el('button', t.signOut, 'secondary');
+    signOutBtn.id = 'admin-signout';
+    signOutBtn.type = 'button';
+    signOutBtn.addEventListener('click', async () => {
+      clearAdminPolling();
+      await supabase!.auth.signOut().catch(() => {});
+      bellWrap.remove();
+      signOutBtn.remove();
+      document.title = baseTitle;
+      renderLoginView(body);
+    });
+
+    headerActions.prepend(signOutBtn);
+    headerActions.prepend(bellWrap);
+
+    bellBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      notifPanelOpen = !notifPanelOpen;
+      notifPanel.classList.toggle('hidden', !notifPanelOpen);
+      if (notifPanelOpen) renderNotifPanel();
+    });
+
+    document.addEventListener('click', e => {
+      if (notifPanelOpen && !bellWrap.contains(e.target as Node)) {
+        notifPanelOpen = false;
+        notifPanel.classList.add('hidden');
+      }
+    });
 
     const heading = el('div', undefined, 'admin-heading');
     heading.append(el('span', 'WI9AYAH PRO / ADMIN', 'kicker'));
@@ -359,10 +573,10 @@ export async function renderAdmin(
 
     const toolbar = el('div', undefined, 'admin-toolbar');
     const searchLabel = el('label', undefined, 'admin-search');
-    searchLabel.append(el('span', t.search));
     const searchInput = el('input');
     searchInput.type = 'search';
     searchInput.placeholder = t.search;
+    searchInput.setAttribute('aria-label', t.search);
     searchLabel.append(searchInput);
 
     const filterSelect = el('select', undefined, 'admin-filter');
@@ -380,25 +594,38 @@ export async function renderAdmin(
       filterSelect.append(opt);
     }
 
-    const toggleExpandBtn = el('button', t.collapseAll, 'secondary');
-    toggleExpandBtn.type = 'button';
-    let allExpanded = true;
-    toggleExpandBtn.addEventListener('click', () => {
-      allExpanded = !allExpanded;
-      cards.querySelectorAll<HTMLDetailsElement>(':scope > details').forEach(d => {
-        d.open = allExpanded;
-      });
-      toggleExpandBtn.textContent = allExpanded ? t.collapseAll : t.expandAll;
-    });
+    const viewSwitch = el('div', undefined, 'view-switch');
+    const foldersViewBtn = el('button', undefined, 'view-btn active');
+    foldersViewBtn.type = 'button';
+    foldersViewBtn.innerHTML = `${gridSvg()}<span>${t.viewFolders}</span>`;
+    const listViewBtn = el('button', undefined, 'view-btn');
+    listViewBtn.type = 'button';
+    listViewBtn.innerHTML = `${listSvg()}<span>${t.viewList}</span>`;
+    viewSwitch.append(foldersViewBtn, listViewBtn);
 
     const refreshBtn = el('button', t.refresh, 'secondary');
     refreshBtn.type = 'button';
-    toolbar.append(searchLabel, filterSelect, toggleExpandBtn, refreshBtn);
 
-    const cards = el('div', undefined, 'admin-cards');
-    cards.setAttribute('aria-live', 'polite');
+    toolbar.append(searchLabel, filterSelect, viewSwitch, refreshBtn);
 
-    container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, toolbar, cards);
+    const explorerBar = el('div', undefined, 'explorer-bar');
+    const contentArea = el('div', undefined, 'admin-content-area');
+    contentArea.setAttribute('aria-live', 'polite');
+
+    container.append(heading, statusBanner, mailBanner, overdueBanner, statsEl, toolbar, explorerBar, contentArea);
+
+    foldersViewBtn.addEventListener('click', () => {
+      viewMode = 'folders';
+      foldersViewBtn.classList.add('active');
+      listViewBtn.classList.remove('active');
+      if (lastData) renderData(lastData);
+    });
+    listViewBtn.addEventListener('click', () => {
+      viewMode = 'list';
+      listViewBtn.classList.add('active');
+      foldersViewBtn.classList.remove('active');
+      if (lastData) renderData(lastData);
+    });
 
     function showBanner(msg: string, tone: 'info' | 'warning' | 'error' = 'info') {
       statusBanner.className = `admin-alert ${tone}`;
@@ -410,6 +637,158 @@ export async function renderAdmin(
       statusBanner.textContent = '';
     }
 
+    function formatNotifMessage(n: AdminNotificationDTO): string {
+      if (n.kind === 'new_request') return t.notifNewReq(n.studentName, n.trackingCode || '', n.filesCount);
+      if (n.kind === 'new_addition') return t.notifNewAdd(n.studentName, n.trackingCode || '', n.filesCount);
+      return t.notifNewMsg(n.studentName);
+    }
+
+    function getUnreadNotifs(): AdminNotificationDTO[] {
+      const list = lastData?.notifications || [];
+      return list.filter(n => !seenIds.has(n.id));
+    }
+
+    function getUnreadCountForStudent(studentId: string): number {
+      return getUnreadNotifs().filter(n => n.studentId === studentId).length;
+    }
+
+    function getUnreadCountForRequest(requestId: string): number {
+      return getUnreadNotifs().filter(n => n.requestId === requestId).length;
+    }
+
+    function updateNotifBadges() {
+      const unreadCount = getUnreadNotifs().length;
+      if (unreadCount > 0) {
+        bellBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+        bellBadge.classList.remove('hidden');
+        document.title = `(${unreadCount}) ${baseTitle}`;
+      } else {
+        bellBadge.classList.add('hidden');
+        document.title = baseTitle;
+      }
+      if (notifPanelOpen) renderNotifPanel();
+    }
+
+    function markNotifRead(id: string) {
+      seenIds.add(id);
+      saveSeenIds(seenIds);
+      updateNotifBadges();
+    }
+
+    function markRequestNotifsRead(requestId: string) {
+      let changed = false;
+      for (const n of lastData?.notifications || []) {
+        if (n.requestId === requestId && !seenIds.has(n.id)) {
+          seenIds.add(n.id);
+          changed = true;
+        }
+      }
+      if (changed) {
+        saveSeenIds(seenIds);
+        updateNotifBadges();
+      }
+    }
+
+    function openNotificationTarget(n: AdminNotificationDTO) {
+      markNotifRead(n.id);
+      notifPanelOpen = false;
+      notifPanel.classList.add('hidden');
+      viewMode = 'folders';
+      foldersViewBtn.classList.add('active');
+      listViewBtn.classList.remove('active');
+      selectedStudentId = n.studentId;
+      selectedRequestId = n.kind === 'support_message' ? null : n.requestId;
+      if (lastData) renderData(lastData);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function showToast(n: AdminNotificationDTO) {
+      const toast = el('div', undefined, 'admin-toast');
+      const txtWrap = el('div');
+      txtWrap.append(el('strong', t.newBadge), el('span', formatNotifMessage(n)));
+      const openBtn = el('button', t.notifOpen, 'primary toast-btn');
+      openBtn.type = 'button';
+      openBtn.addEventListener('click', () => {
+        toast.remove();
+        openNotificationTarget(n);
+      });
+      const closeBtn = el('button', '×', 'chip-remove');
+      closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => toast.remove());
+      toast.append(txtWrap, openBtn, closeBtn);
+      toastStack.append(toast);
+      window.setTimeout(() => toast.remove(), 10_000);
+    }
+
+    function renderNotifPanel() {
+      notifPanel.replaceChildren();
+      const head = el('div', undefined, 'notif-panel-head');
+      head.append(el('strong', t.notifTitle));
+      const markAllBtn = el('button', t.notifMarkAll, 'text-button copy-mini');
+      markAllBtn.type = 'button';
+      markAllBtn.addEventListener('click', () => {
+        for (const n of lastData?.notifications || []) seenIds.add(n.id);
+        saveSeenIds(seenIds);
+        updateNotifBadges();
+        if (lastData) renderData(lastData);
+      });
+      head.append(markAllBtn);
+
+      const controls = el('div', undefined, 'notif-controls');
+      const soundBtn = el('button', soundEnabled ? t.notifSoundOn : t.notifSoundOff, 'secondary notif-mini-btn');
+      soundBtn.type = 'button';
+      soundBtn.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        saveSoundPref(soundEnabled);
+        soundBtn.textContent = soundEnabled ? t.notifSoundOn : t.notifSoundOff;
+        if (soundEnabled) playNotificationChime();
+      });
+      controls.append(soundBtn);
+
+      if (typeof Notification !== 'undefined') {
+        const perm = Notification.permission;
+        const deskBtn = el(
+          'button',
+          perm === 'granted' ? t.notifDesktopOn : perm === 'denied' ? t.notifDesktopDenied : t.notifDesktopBtn,
+          'secondary notif-mini-btn'
+        );
+        deskBtn.type = 'button';
+        deskBtn.disabled = perm === 'denied';
+        deskBtn.addEventListener('click', async () => {
+          try {
+            const next = await Notification.requestPermission();
+            deskBtn.textContent =
+              next === 'granted' ? t.notifDesktopOn : next === 'denied' ? t.notifDesktopDenied : t.notifDesktopBtn;
+            if (next === 'denied') deskBtn.disabled = true;
+          } catch { /* ignore */ }
+        });
+        controls.append(deskBtn);
+      }
+
+      const listEl = el('div', undefined, 'notif-list');
+      const items = lastData?.notifications || [];
+      if (!items.length) {
+        listEl.append(el('p', t.notifEmpty, 'admin-empty'));
+      } else {
+        for (const n of items.slice(0, 25)) {
+          const isUnread = !seenIds.has(n.id);
+          const row = el('button', undefined, `notif-item${isUnread ? ' unread' : ''}`);
+          row.type = 'button';
+          const top = el('div', undefined, 'notif-item-top');
+          top.append(
+            el('span', n.kind === 'support_message' ? '💬' : n.kind === 'new_addition' ? '📎' : '📁'),
+            el('strong', formatNotifMessage(n))
+          );
+          if (isUnread) top.append(el('span', undefined, 'unread-dot'));
+          row.append(top, el('small', formatDateTime(n.createdAt, lang), 'admin-date'));
+          row.addEventListener('click', () => openNotificationTarget(n));
+          listEl.append(row);
+        }
+      }
+
+      notifPanel.append(head, controls, listEl);
+    }
+
     function mailBadge(state: string, errorCode: string | null) {
       if (state === 'sent') return el('span', t.mailSent, 'tag success');
       if (state === 'skipped') return el('span', t.mailSkipped, 'tag info');
@@ -417,19 +796,22 @@ export async function renderAdmin(
       return el('span', t.mailPending, 'tag warning');
     }
 
-    function renderFileList(files: AdminFileDTO[], highlight = false) {
-      const list = el('ul', undefined, 'admin-files');
+    function renderFileTiles(files: AdminFileDTO[], isDelivered = false) {
+      const grid = el('div', undefined, 'file-tiles-grid');
       for (const f of files) {
-        const li = el('li', undefined, highlight ? 'file-row-delivered' : undefined);
-        const info = el('span', `${f.name} · ${formatBytes(f.size)}`);
-        info.dir = 'auto';
-        const btnGroup = el('div', undefined, 'admin-meta');
+        const tag = fileExtTag(f);
+        const tile = el('div', undefined, `file-tile${isDelivered ? ' file-tile-delivered' : ''}`);
+        const badge = el('div', isDelivered ? '✓' : tag.ext, `file-tile-badge ${isDelivered ? 'delivered' : tag.tone}`);
+        const name = el('strong', f.name, 'file-tile-name');
+        name.dir = 'auto';
+        const size = el('small', `${tag.ext} · ${formatBytes(f.size)}`, 'admin-date');
+        const actions = el('div', undefined, 'file-tile-actions');
+
         if (f.contentType === 'application/pdf') {
-          const viewBtn = el('button', t.view, 'text-button');
+          const viewBtn = el('button', t.view, 'text-button copy-mini');
           viewBtn.type = 'button';
           viewBtn.addEventListener('click', async () => {
             viewBtn.disabled = true;
-            clearBanner();
             try {
               const signed = await fetchSignedFileUrl(token, f.id, 'view');
               window.open(signed.url, '_blank', 'noopener,noreferrer');
@@ -439,14 +821,14 @@ export async function renderAdmin(
               viewBtn.disabled = false;
             }
           });
-          btnGroup.append(viewBtn);
+          actions.append(viewBtn);
         }
-        const btn = el('button', t.download, 'text-button');
-        btn.type = 'button';
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          btn.textContent = t.downloading;
-          clearBanner();
+
+        const dlBtn = el('button', t.download, 'text-button copy-mini');
+        dlBtn.type = 'button';
+        dlBtn.addEventListener('click', async () => {
+          dlBtn.disabled = true;
+          dlBtn.textContent = t.downloading;
           try {
             const signed = await fetchSignedFileUrl(token, f.id, 'download');
             const link = document.createElement('a');
@@ -457,18 +839,18 @@ export async function renderAdmin(
           } catch (err) {
             showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
           } finally {
-            btn.disabled = false;
-            btn.textContent = t.download;
+            dlBtn.disabled = false;
+            dlBtn.textContent = t.download;
           }
         });
-        btnGroup.append(btn);
-        li.append(info, btnGroup);
-        list.append(li);
+        actions.append(dlBtn);
+        tile.append(badge, name, size, actions);
+        grid.append(tile);
       }
-      return list;
+      return grid;
     }
 
-    function renderSupportSection(studentId: string, unreadCount: number, totalCount: number): HTMLElement {
+    function renderSupportSection(studentId: string, unreadCount: number, totalCount: number, defaultOpen = false): HTMLElement {
       const box = el('details', undefined, 'admin-support-panel');
       const sum = el('summary');
       const label = el('span', `${t.supportTitle} (${totalCount})`);
@@ -516,6 +898,12 @@ export async function renderAdmin(
           drawMsgs(res.messages);
           badge.classList.add('hidden');
           label.textContent = `${t.supportTitle} (${res.messages.length})`;
+          // Mark student's support notifications seen locally too
+          for (const n of lastData?.notifications || []) {
+            if (n.kind === 'support_message' && n.studentId === studentId) seenIds.add(n.id);
+          }
+          saveSeenIds(seenIds);
+          updateNotifBadges();
         } catch (err) {
           showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
         }
@@ -533,6 +921,7 @@ export async function renderAdmin(
         const text = textarea.value.trim();
         if (!text) return;
         sendBtn.disabled = true;
+        isBusy = true;
         try {
           await replyAdminSupport(token, studentId, text);
           textarea.value = '';
@@ -541,52 +930,381 @@ export async function renderAdmin(
           showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
         } finally {
           sendBtn.disabled = false;
+          isBusy = false;
         }
       });
 
-      if (unreadCount > 0) {
+      if (defaultOpen || unreadCount > 0) {
         box.open = true;
       }
       return box;
     }
 
-    function renderData(data: AdminListResponse) {
-      statsEl.replaceChildren();
-      for (const [label, value] of [
-        [t.students, data.stats.students],
-        [t.requests, data.stats.requests],
-        [t.files, data.stats.files],
-        [t.unreadSupport, data.stats.unreadSupport]
+    function renderRequestDetailBody(r: AdminRequestDTO, data: AdminListResponse): HTMLElement {
+      const rBody = el('div', undefined, 'admin-request-body');
+
+      const metaRow = el('div', undefined, 'admin-meta');
+      metaRow.append(
+        el('span', `${t.createdAt}: ${formatDateTime(r.createdAt, lang)}`, 'admin-date'),
+        el('span', `${t.expiresAt}: ${formatDateTime(r.expiresAt, lang)}`, 'admin-date'),
+        mailBadge(r.notificationState, r.notificationError)
+      );
+      rBody.append(metaRow);
+
+      const actionsRow = el('div', undefined, 'admin-request-actions');
+      const statusSelect = el('select');
+      for (const [val, label] of [
+        ['in_progress', t.inProgress],
+        ['waiting_merge', t.waitingMerge],
+        ['completed', t.completed],
+        ['cancelled', t.cancelled]
       ] as const) {
-        const box = el('div');
-        box.append(el('strong', String(value)), el('span', label));
-        statsEl.append(box);
+        const opt = el('option', label);
+        opt.value = val;
+        statusSelect.append(opt);
+      }
+      statusSelect.value = r.status;
+      statusSelect.addEventListener('change', async () => {
+        statusSelect.disabled = true;
+        try {
+          await updateRequestStatus(token, r.id, statusSelect.value as RequestStatus);
+          r.status = statusSelect.value as RequestStatus;
+        } catch (err) {
+          statusSelect.value = r.status;
+          showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+        } finally {
+          statusSelect.disabled = false;
+        }
+      });
+      actionsRow.append(statusSelect);
+
+      if (data.mailConfigured !== false && (r.notificationState === 'failed' || r.notificationState === 'pending' || r.notificationState === 'skipped')) {
+        const retryBtn = el('button', t.retryMail, 'secondary');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', async () => {
+          retryBtn.disabled = true;
+          try {
+            await retryNotification(token, 'request', r.id);
+            await loadData(false);
+          } catch (err) {
+            showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+          } finally {
+            retryBtn.disabled = false;
+          }
+        });
+        actionsRow.append(retryBtn);
       }
 
-      if (data.mailConfigured === false) mailBanner.classList.remove('hidden');
-      else mailBanner.classList.add('hidden');
+      const deleteBtn = el('button', t.delete, 'secondary danger-btn');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', async () => {
+        if (!window.confirm(t.deleteConfirm)) return;
+        deleteBtn.disabled = true;
+        try {
+          await deleteRequestRecord(token, r.id);
+          if (selectedRequestId === r.id) selectedRequestId = null;
+          await loadData(false);
+        } catch (err) {
+          showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
+          deleteBtn.disabled = false;
+        }
+      });
+      actionsRow.append(deleteBtn);
+      rBody.append(actionsRow);
 
-      if (data.stats.overdueExpired > 0) {
-        overdueBanner.classList.remove('hidden');
-        overdueText.textContent = `${t.overduePrefix} ${data.stats.overdueExpired}`;
-      } else {
-        overdueBanner.classList.add('hidden');
+      if (r.files.length) {
+        rBody.append(el('h3', t.submittedFiles));
+        rBody.append(renderFileTiles(r.files));
+      }
+      if (r.text) {
+        rBody.append(el('h3', t.text), el('p', r.text, 'admin-text'));
       }
 
-      cards.replaceChildren();
-      const q = searchInput.value.trim().toLowerCase();
-      if (!data.students.length) {
-        cards.append(el('p', q ? t.noMatches : t.empty, 'admin-empty'));
+      if (r.additions.length) {
+        rBody.append(el('h3', t.additionsTitle));
+        r.additions.forEach((a, idx) => {
+          const section = el('section', undefined, 'admin-addition');
+          const addHead = el('div', undefined, 'admin-meta');
+          addHead.append(el('strong', `#${idx + 1}`), mailBadge(a.notificationState, a.notificationError));
+          section.append(addHead);
+          section.append(
+            el('p', `${t.createdAt}: ${formatDateTime(a.createdAt, lang)} · ${t.waitUntil}: ${formatDateTime(a.waitUntil, lang)}`, 'admin-date')
+          );
+          if (a.files.length) section.append(renderFileTiles(a.files));
+          if (a.text) section.append(el('p', a.text, 'admin-text'));
+          rBody.append(section);
+        });
+      }
+
+      const deliverPanel = el('section', undefined, 'deliverables-box');
+      deliverPanel.append(el('h3', t.deliverSectionTitle));
+      if (r.deliverables.length) {
+        deliverPanel.append(el('small', t.deliveredFiles, 'admin-date'));
+        deliverPanel.append(renderFileTiles(r.deliverables, true));
+      }
+      if (r.deliveryNote) {
+        deliverPanel.append(el('p', r.deliveryNote, 'admin-text'));
+      }
+
+      const dForm = el('form', undefined, 'deliver-form');
+      const dFiles = el('input');
+      dFiles.type = 'file';
+      dFiles.multiple = true;
+      dFiles.accept = '.pdf,.doc,.docx';
+      const dNote = el('textarea');
+      dNote.rows = 2;
+      dNote.maxLength = 5000;
+      dNote.placeholder = t.deliveryNotePlaceholder;
+      dNote.value = r.deliveryNote || '';
+      const dErr = el('p', '', 'error');
+      const dBtn = el('button', t.deliverFilesBtn, 'primary');
+      dBtn.type = 'submit';
+      dForm.append(dFiles, dNote, dErr, dBtn);
+
+      dForm.addEventListener('submit', async e => {
+        e.preventDefault();
+        dErr.textContent = '';
+        const files = Array.from(dFiles.files || []);
+        const note = dNote.value.trim();
+        if (!files.length && !note) {
+          dErr.textContent = getApiErrorMessage('content_required', lang);
+          return;
+        }
+        const fErr = validateSelectedFiles(files, lang);
+        if (fErr) {
+          dErr.textContent = fErr;
+          return;
+        }
+        dBtn.disabled = true;
+        dBtn.textContent = t.delivering;
+        isBusy = true;
+        try {
+          await uploadDeliverableFlow(token, r.id, note, files);
+          showBanner(t.deliveredOk, 'info');
+          await loadData(false);
+        } catch (err) {
+          dErr.textContent = getApiErrorMessage((err as { code?: string })?.code || 'upload_failed', lang);
+        } finally {
+          dBtn.disabled = false;
+          dBtn.textContent = t.deliverFilesBtn;
+          isBusy = false;
+        }
+      });
+
+      deliverPanel.append(dForm);
+      rBody.append(deliverPanel);
+      return rBody;
+    }
+
+    function renderBreadcrumbs(student?: AdminStudentDTO, request?: AdminRequestDTO) {
+      explorerBar.replaceChildren();
+      if (viewMode !== 'folders') {
+        explorerBar.classList.add('hidden');
+        return;
+      }
+      explorerBar.classList.remove('hidden');
+
+      if (student || request) {
+        const backBtn = el('button', `← ${t.back}`, 'secondary explorer-back');
+        backBtn.type = 'button';
+        backBtn.addEventListener('click', () => {
+          if (selectedRequestId) selectedRequestId = null;
+          else selectedStudentId = null;
+          if (lastData) renderData(lastData);
+        });
+        explorerBar.append(backBtn);
+      }
+
+      const crumbs = el('div', undefined, 'breadcrumbs');
+      const rootBtn = el('button', `📁 ${t.rootFolder}`, `crumb${!student ? ' active' : ''}`);
+      rootBtn.type = 'button';
+      rootBtn.addEventListener('click', () => {
+        selectedStudentId = null;
+        selectedRequestId = null;
+        if (lastData) renderData(lastData);
+      });
+      crumbs.append(rootBtn);
+
+      if (student) {
+        crumbs.append(el('span', '/', 'crumb-sep'));
+        const stuBtn = el('button', student.name, `crumb${!request ? ' active' : ''}`);
+        stuBtn.type = 'button';
+        stuBtn.addEventListener('click', () => {
+          selectedRequestId = null;
+          if (lastData) renderData(lastData);
+        });
+        crumbs.append(stuBtn);
+      }
+
+      if (request) {
+        crumbs.append(el('span', '/', 'crumb-sep'));
+        const reqCrumb = el('span', request.code, 'crumb active');
+        reqCrumb.dir = 'ltr';
+        crumbs.append(reqCrumb);
+      }
+
+      explorerBar.append(crumbs);
+    }
+
+    function renderFolderExplorer(data: AdminListResponse) {
+      contentArea.replaceChildren();
+
+      const activeStudent = selectedStudentId
+        ? data.students.find(s => s.id === selectedStudentId)
+        : undefined;
+      if (selectedStudentId && !activeStudent) {
+        selectedStudentId = null;
+        selectedRequestId = null;
+      }
+      const activeRequest = activeStudent && selectedRequestId
+        ? activeStudent.requests.find(r => r.id === selectedRequestId)
+        : undefined;
+      if (selectedRequestId && !activeRequest) {
+        selectedRequestId = null;
+      }
+
+      renderBreadcrumbs(activeStudent, activeRequest);
+
+      // Level 3: Inside a specific request folder -> file tiles + delivery + actions
+      if (activeStudent && activeRequest) {
+        markRequestNotifsRead(activeRequest.id);
+        const panel = el('section', undefined, 'explorer-window');
+        const head = el('div', undefined, 'explorer-window-head');
+        const idRow = el('div', undefined, 'admin-identity-row');
+        idRow.append(avatarNode(activeStudent.avatarUrl, activeStudent.name, 'avatar-md'));
+        const info = el('div');
+        const codeH2 = el('h2', activeRequest.code);
+        codeH2.dir = 'ltr';
+        info.append(codeH2, el('p', activeStudent.name, 'admin-email'));
+        idRow.append(info);
+        head.append(idRow);
+        panel.append(head, renderRequestDetailBody(activeRequest, data));
+        contentArea.append(panel);
         return;
       }
 
-      const shouldAutoOpen = Boolean(q) || data.students.length <= 10;
-      allExpanded = shouldAutoOpen;
-      toggleExpandBtn.textContent = allExpanded ? t.collapseAll : t.expandAll;
+      // Level 2: Inside a student's folder -> support chat + subfolders per request
+      if (activeStudent) {
+        const panel = el('section', undefined, 'explorer-window');
+        const head = el('div', undefined, 'explorer-window-head');
+        const idRow = el('div', undefined, 'admin-identity-row');
+        idRow.append(avatarNode(activeStudent.avatarUrl, activeStudent.name, 'avatar-lg'));
+        const info = el('div');
+        info.append(el('h2', activeStudent.name));
+        const em = el('p', activeStudent.email, 'admin-email');
+        em.dir = 'ltr';
+        info.append(em);
+        idRow.append(info);
+        const meta = el('div', undefined, 'admin-meta');
+        if (activeStudent.hasAccount) meta.append(el('span', t.registered, 'tag info'));
+        meta.append(el('span', `${activeStudent.requests.length} · ${t.requests}`, 'tag'));
+        head.append(idRow, meta);
+        panel.append(head);
 
+        panel.append(renderSupportSection(activeStudent.id, activeStudent.unreadSupport, activeStudent.supportCount, activeStudent.unreadSupport > 0));
+
+        if (!activeStudent.requests.length) {
+          panel.append(el('p', t.noRequests, 'admin-empty'));
+        } else {
+          const grid = el('div', undefined, 'desktop-folder-grid');
+          for (const r of activeStudent.requests) {
+            const unread = getUnreadCountForRequest(r.id);
+            const totalFiles = r.files.length + r.deliverables.length + r.additions.reduce((a, add) => a + add.files.length, 0);
+            const accent = r.isExpired ? 'expired' : r.status === 'waiting_merge' ? 'merge' : r.status === 'completed' ? 'done' : 'request';
+            const card = el('button', undefined, `folder-card${unread > 0 ? ' has-unread' : ''}`);
+            card.type = 'button';
+            card.innerHTML = `<div class="folder-icon-wrap">${folderSvg(accent)}</div>`;
+            if (unread > 0) {
+              card.append(el('span', `${t.newBadge} (${unread})`, 'folder-notif-badge'));
+            }
+            const codeEl = el('strong', r.code, 'folder-name');
+            codeEl.dir = 'ltr';
+            const statusText = r.isExpired
+              ? t.expiredBadge
+              : r.status === 'waiting_merge'
+                ? t.waitingMerge
+                : r.status === 'completed'
+                  ? t.completed
+                  : r.status === 'cancelled'
+                    ? t.cancelled
+                    : t.inProgress;
+            card.append(
+              codeEl,
+              el('small', `${totalFiles} ${t.files} · ${statusText}`, 'folder-meta'),
+              el('small', formatDateTime(r.createdAt, lang), 'folder-date')
+            );
+            card.addEventListener('click', () => {
+              selectedRequestId = r.id;
+              markRequestNotifsRead(r.id);
+              renderData(data);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            });
+            grid.append(card);
+          }
+          panel.append(grid);
+        }
+
+        contentArea.append(panel);
+        return;
+      }
+
+      // Level 1 (Root Desktop): All Students as clickable folders
+      if (!data.students.length) {
+        contentArea.append(el('p', searchInput.value.trim() ? t.noMatches : t.empty, 'admin-empty'));
+        return;
+      }
+
+      const grid = el('div', undefined, 'desktop-folder-grid');
+      for (const s of data.students) {
+        const unread = getUnreadCountForStudent(s.id);
+        const totalFiles = s.requests.reduce(
+          (acc, r) => acc + r.files.length + r.deliverables.length + r.additions.reduce((a, add) => a + add.files.length, 0),
+          0
+        );
+        const card = el('button', undefined, `folder-card${unread > 0 ? ' has-unread' : ''}`);
+        card.type = 'button';
+        card.setAttribute('aria-label', `${s.name} - ${t.openFolderHint}`);
+
+        const iconWrap = el('div', undefined, 'folder-icon-wrap');
+        iconWrap.innerHTML = folderSvg('student');
+        const avBadge = avatarNode(s.avatarUrl, s.name, 'avatar-folder-badge');
+        iconWrap.append(avBadge);
+        card.append(iconWrap);
+
+        if (unread > 0) {
+          card.append(el('span', String(unread), 'folder-notif-badge'));
+        }
+        card.append(
+          el('strong', s.name, 'folder-name'),
+          el('small', `${s.requests.length} ${t.requests} · ${totalFiles} ${t.files}`, 'folder-meta')
+        );
+        const em = el('small', s.email, 'folder-date');
+        em.dir = 'ltr';
+        card.append(em);
+        card.addEventListener('click', () => {
+          selectedStudentId = s.id;
+          selectedRequestId = null;
+          renderData(data);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+        grid.append(card);
+      }
+      contentArea.append(grid);
+    }
+
+    function renderListView(data: AdminListResponse) {
+      contentArea.replaceChildren();
+      renderBreadcrumbs();
+      if (!data.students.length) {
+        contentArea.append(el('p', searchInput.value.trim() ? t.noMatches : t.empty, 'admin-empty'));
+        return;
+      }
+
+      const cards = el('div', undefined, 'admin-cards');
       for (const student of data.students) {
+        const unread = getUnreadCountForStudent(student.id);
         const card = el('details', undefined, 'admin-card');
-        card.open = shouldAutoOpen || student.unreadSupport > 0;
+        card.open = Boolean(searchInput.value.trim()) || unread > 0 || data.students.length <= 6;
         const summary = el('summary');
         const identity = el('div', undefined, 'admin-identity-row');
         identity.append(avatarNode(student.avatarUrl, student.name));
@@ -602,8 +1320,8 @@ export async function renderAdmin(
           0
         );
         const meta = el('div', undefined, 'admin-meta');
+        if (unread > 0) meta.append(el('span', `${unread} ${t.newBadge}`, 'tag danger'));
         if (student.hasAccount) meta.append(el('span', t.registered, 'tag info'));
-        if (student.unreadSupport > 0) meta.append(el('span', `${student.unreadSupport} ${t.supportUnreadBadge}`, 'tag danger'));
         meta.append(
           el('span', `${student.requests.length} · ${t.requests}`, 'tag'),
           el('span', `${totalFiles} · ${t.files}`, 'tag')
@@ -612,196 +1330,100 @@ export async function renderAdmin(
         card.append(summary);
 
         const cardBody = el('div', undefined, 'admin-card-body');
-
-        // Direct Support Chat panel right on the student card
-        cardBody.append(renderSupportSection(student.id, student.unreadSupport, student.supportCount));
-
-        if (!student.requests.length) {
-          cardBody.append(el('p', t.noRequests, 'admin-date'));
-        }
-
+        cardBody.append(renderSupportSection(student.id, student.unreadSupport, student.supportCount, false));
+        if (!student.requests.length) cardBody.append(el('p', t.noRequests, 'admin-date'));
         for (const r of student.requests) {
           const detail = el('details', undefined, 'admin-request');
-          detail.open = shouldAutoOpen;
+          detail.open = data.students.length <= 4;
           const rSum = el('summary');
           rSum.append(el('span', `${t.request} · ${r.code} · ${r.service === 'free' ? t.free : t.paid}`));
           if (r.isExpired) rSum.append(el('span', t.expiredBadge, 'tag danger'));
           else if (r.status === 'waiting_merge') rSum.append(el('span', t.waitingMerge, 'tag warning'));
           else if (r.status === 'completed') rSum.append(el('span', t.completed, 'tag success'));
-          detail.append(rSum);
-
-          const rBody = el('div', undefined, 'admin-request-body');
-
-          const metaRow = el('div', undefined, 'admin-meta');
-          metaRow.append(
-            el('span', `${t.createdAt}: ${formatDateTime(r.createdAt, lang)}`, 'admin-date'),
-            el('span', `${t.expiresAt}: ${formatDateTime(r.expiresAt, lang)}`, 'admin-date'),
-            mailBadge(r.notificationState, r.notificationError)
-          );
-          rBody.append(metaRow);
-
-          const actionsRow = el('div', undefined, 'admin-request-actions');
-          const statusSelect = el('select');
-          for (const [val, label] of [
-            ['in_progress', t.inProgress],
-            ['waiting_merge', t.waitingMerge],
-            ['completed', t.completed],
-            ['cancelled', t.cancelled]
-          ] as const) {
-            const opt = el('option', label);
-            opt.value = val;
-            statusSelect.append(opt);
-          }
-          statusSelect.value = r.status;
-          statusSelect.addEventListener('change', async () => {
-            statusSelect.disabled = true;
-            try {
-              await updateRequestStatus(token, r.id, statusSelect.value as RequestStatus);
-              r.status = statusSelect.value as RequestStatus;
-            } catch (err) {
-              statusSelect.value = r.status;
-              showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
-            } finally {
-              statusSelect.disabled = false;
-            }
-          });
-          actionsRow.append(statusSelect);
-
-          if (data.mailConfigured !== false && (r.notificationState === 'failed' || r.notificationState === 'pending' || r.notificationState === 'skipped')) {
-            const retryBtn = el('button', t.retryMail, 'secondary');
-            retryBtn.type = 'button';
-            retryBtn.addEventListener('click', async () => {
-              retryBtn.disabled = true;
-              try {
-                await retryNotification(token, 'request', r.id);
-                await loadData();
-              } catch (err) {
-                showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
-              } finally {
-                retryBtn.disabled = false;
-              }
-            });
-            actionsRow.append(retryBtn);
-          }
-
-          const deleteBtn = el('button', t.delete, 'secondary danger-btn');
-          deleteBtn.type = 'button';
-          deleteBtn.addEventListener('click', async () => {
-            if (!window.confirm(t.deleteConfirm)) return;
-            deleteBtn.disabled = true;
-            try {
-              await deleteRequestRecord(token, r.id);
-              await loadData();
-            } catch (err) {
-              showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
-              deleteBtn.disabled = false;
-            }
-          });
-          actionsRow.append(deleteBtn);
-          rBody.append(actionsRow);
-
-          if (r.files.length) {
-            rBody.append(el('h3', t.submittedFiles));
-            rBody.append(renderFileList(r.files));
-          }
-          if (r.text) {
-            rBody.append(el('h3', t.text), el('p', r.text, 'admin-text'));
-          }
-
-          r.additions.forEach((a, idx) => {
-            const section = el('section', undefined, 'admin-addition');
-            const addHead = el('div', undefined, 'admin-meta');
-            addHead.append(el('h3', `الإضافة · ${idx + 1}`), mailBadge(a.notificationState, a.notificationError));
-            section.append(addHead);
-            section.append(
-              el('p', `${t.createdAt}: ${formatDateTime(a.createdAt, lang)} · ${t.waitUntil}: ${formatDateTime(a.waitUntil, lang)}`, 'admin-date')
-            );
-            if (a.files.length) section.append(renderFileList(a.files));
-            if (a.text) section.append(el('p', a.text, 'admin-text'));
-            rBody.append(section);
-          });
-
-          // Delivered files & Upload deliverable form
-          const deliverPanel = el('section', undefined, 'deliverables-box');
-          deliverPanel.append(el('h3', t.deliverSectionTitle));
-          if (r.deliverables.length) {
-            deliverPanel.append(el('small', t.deliveredFiles, 'admin-date'));
-            deliverPanel.append(renderFileList(r.deliverables, true));
-          }
-          if (r.deliveryNote) {
-            deliverPanel.append(el('p', r.deliveryNote, 'admin-text'));
-          }
-
-          const dForm = el('form', undefined, 'deliver-form');
-          const dFiles = el('input');
-          dFiles.type = 'file';
-          dFiles.multiple = true;
-          dFiles.accept = '.pdf,.doc,.docx';
-          const dNote = el('textarea');
-          dNote.rows = 2;
-          dNote.maxLength = 5000;
-          dNote.placeholder = t.deliveryNotePlaceholder;
-          dNote.value = r.deliveryNote || '';
-          const dErr = el('p', '', 'error');
-          const dBtn = el('button', t.deliverFilesBtn, 'primary');
-          dBtn.type = 'submit';
-          dForm.append(dFiles, dNote, dErr, dBtn);
-
-          dForm.addEventListener('submit', async e => {
-            e.preventDefault();
-            dErr.textContent = '';
-            const files = Array.from(dFiles.files || []);
-            const note = dNote.value.trim();
-            if (!files.length && !note) {
-              dErr.textContent = getApiErrorMessage('content_required', lang);
-              return;
-            }
-            const fErr = validateSelectedFiles(files, lang);
-            if (fErr) {
-              dErr.textContent = fErr;
-              return;
-            }
-            dBtn.disabled = true;
-            dBtn.textContent = t.delivering;
-            try {
-              await uploadDeliverableFlow(token, r.id, note, files);
-              showBanner(t.deliveredOk, 'info');
-              await loadData();
-            } catch (err) {
-              dErr.textContent = getApiErrorMessage((err as { code?: string })?.code || 'upload_failed', lang);
-            } finally {
-              dBtn.disabled = false;
-              dBtn.textContent = t.deliverFilesBtn;
-            }
-          });
-
-          deliverPanel.append(dForm);
-          rBody.append(deliverPanel);
-
-          detail.append(rBody);
+          detail.append(rSum, renderRequestDetailBody(r, data));
           cardBody.append(detail);
         }
-
         card.append(cardBody);
         cards.append(card);
       }
+      contentArea.append(cards);
     }
 
-    async function loadData() {
-      clearBanner();
-      cards.replaceChildren(el('p', t.loading, 'admin-empty'));
+    function renderData(data: AdminListResponse) {
+      statsEl.replaceChildren();
+      const unreadCount = getUnreadNotifs().length;
+      for (const [label, value] of [
+        [t.students, data.stats.students],
+        [t.requests, data.stats.requests],
+        [t.files, data.stats.files],
+        [t.unreadNotifs, unreadCount]
+      ] as const) {
+        const box = el('div', undefined, label === t.unreadNotifs && value > 0 ? 'stat-highlight' : undefined);
+        box.append(el('strong', String(value)), el('span', label));
+        statsEl.append(box);
+      }
+
+      mailBanner.classList.toggle('hidden', data.mailConfigured !== false);
+      if (data.stats.overdueExpired > 0) {
+        overdueBanner.classList.remove('hidden');
+        overdueText.textContent = `${t.overduePrefix} ${data.stats.overdueExpired}`;
+      } else {
+        overdueBanner.classList.add('hidden');
+      }
+
+      if (viewMode === 'folders') renderFolderExplorer(data);
+      else renderListView(data);
+    }
+
+    async function loadData(isBackgroundPoll = false) {
+      if (isBackgroundPoll && isBusy) return;
+      if (!isBackgroundPoll) {
+        clearBanner();
+        contentArea.replaceChildren(el('p', t.loading, 'admin-empty'));
+      }
       try {
         const res = await fetchAdminStudents(token, searchInput.value, filterSelect.value);
-        renderData(res);
+        const incoming = res.notifications || [];
+
+        if (knownNotifIds === null) {
+          knownNotifIds = new Set(incoming.map(n => n.id));
+        } else {
+          const fresh = incoming.filter(n => !knownNotifIds!.has(n.id));
+          if (fresh.length) {
+            fresh.forEach(n => knownNotifIds!.add(n.id));
+            if (soundEnabled) playNotificationChime();
+            fresh.slice(0, 3).forEach(n => {
+              showToast(n);
+              if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+                try {
+                  new Notification('WI9AYAH PRO', {
+                    body: formatNotifMessage(n),
+                    icon: '/wi9ayah-mark.svg'
+                  });
+                } catch { /* ignore */ }
+              }
+            });
+          }
+        }
+
+        lastData = res;
+        updateNotifBadges();
+        // Avoid wiping open textarea/file picker during quiet background polls with no new events
+        if (!isBackgroundPoll || !isBusy) {
+          renderData(res);
+        }
       } catch (err) {
+        if (isBackgroundPoll) return;
         const code = (err as { code?: string })?.code || 'service_error';
         if (code === 'unauthorized' || code === 'forbidden') {
+          clearAdminPolling();
           await supabase!.auth.signOut().catch(() => {});
-          root.querySelector('#admin-signout')?.remove();
+          bellWrap.remove();
+          signOutBtn.remove();
           renderLoginView(body, getApiErrorMessage(code, lang));
           return;
         }
-        cards.replaceChildren();
+        contentArea.replaceChildren();
         showBanner(getApiErrorMessage(code, lang), 'error');
       }
     }
@@ -809,10 +1431,18 @@ export async function renderAdmin(
     let searchTimer: number | undefined;
     searchInput.addEventListener('input', () => {
       window.clearTimeout(searchTimer);
-      searchTimer = window.setTimeout(() => void loadData(), 250);
+      searchTimer = window.setTimeout(() => {
+        selectedStudentId = null;
+        selectedRequestId = null;
+        void loadData(false);
+      }, 250);
     });
-    filterSelect.addEventListener('change', () => void loadData());
-    refreshBtn.addEventListener('click', () => void loadData());
+    filterSelect.addEventListener('change', () => {
+      selectedStudentId = null;
+      selectedRequestId = null;
+      void loadData(false);
+    });
+    refreshBtn.addEventListener('click', () => void loadData(false));
 
     cleanupBtn.addEventListener('click', async () => {
       cleanupBtn.disabled = true;
@@ -822,7 +1452,7 @@ export async function renderAdmin(
           `${t.cleanupDone} ${res.deletedRequests} ${t.requests}, ${res.deletedStorageObjects} ${t.files}.`,
           res.errors.length ? 'warning' : 'info'
         );
-        await loadData();
+        await loadData(false);
       } catch (err) {
         showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
       } finally {
@@ -830,6 +1460,7 @@ export async function renderAdmin(
       }
     });
 
-    void loadData();
+    void loadData(false);
+    adminPollTimer = window.setInterval(() => void loadData(true), POLL_INTERVAL_MS);
   }
 }

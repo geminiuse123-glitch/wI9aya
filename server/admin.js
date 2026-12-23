@@ -606,8 +606,57 @@ async function handleListStudents(config, req, res, nowFn) {
       }
     }
 
+    const notifications = [];
+    for (const s of studentsMap.values()) {
+      for (const r of s.requests) {
+        if (!r.isExpired) {
+          notifications.push({
+            id: `req:${r.id}`,
+            kind: 'new_request',
+            studentId: s.id,
+            studentName: s.name,
+            requestId: r.id,
+            trackingCode: r.code,
+            filesCount: r.files.length,
+            createdAt: r.createdAt
+          });
+          for (const a of r.additions) {
+            notifications.push({
+              id: `add:${a.id}`,
+              kind: 'new_addition',
+              studentId: s.id,
+              studentName: s.name,
+              requestId: r.id,
+              trackingCode: r.code,
+              filesCount: a.files.length,
+              createdAt: a.createdAt
+            });
+          }
+        }
+      }
+    }
+    for (const m of msgsRes.data || []) {
+      if (m.sender_role === 'student' && !m.read_by_admin) {
+        const s = studentsMap.get(m.student_id);
+        if (s) {
+          notifications.push({
+            id: `msg:${m.id}`,
+            kind: 'support_message',
+            studentId: s.id,
+            studentName: s.name,
+            requestId: null,
+            trackingCode: null,
+            filesCount: 0,
+            createdAt: m.created_at
+          });
+        }
+      }
+    }
+    notifications.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
     return respond(res, 200, {
       students,
+      notifications: notifications.slice(0, 60),
       mailConfigured: Boolean(config.mailKey && config.mailFrom && config.recipient),
       stats: {
         students: students.length,

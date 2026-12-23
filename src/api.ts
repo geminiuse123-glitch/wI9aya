@@ -159,8 +159,20 @@ export interface AdminStatsDTO {
   overdueExpired: number;
 }
 
+export interface AdminNotificationDTO {
+  id: string;
+  kind: 'new_request' | 'new_addition' | 'support_message';
+  studentId: string;
+  studentName: string;
+  requestId: string | null;
+  trackingCode: string | null;
+  filesCount: number;
+  createdAt: string;
+}
+
 export interface AdminListResponse {
   students: AdminStudentDTO[];
+  notifications?: AdminNotificationDTO[];
   mailConfigured?: boolean;
   stats: AdminStatsDTO;
   generatedAt: string;
