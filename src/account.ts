@@ -5,6 +5,7 @@ import {
   fetchAccountMessages,
   formatBytes,
   formatCountdown,
+  formatDateTimeLatn,
   getApiErrorMessage,
   getCitationLabel,
   getDocTypeLabel,
@@ -50,23 +51,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function formatDateTime(iso: string, lang: Language): string {
-  try {
-    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    });
-  } catch {
-    return iso;
-  }
-}
-
 function statusLabel(status: RequestStatus, ar: boolean): { text: string; tone: string } {
   if (status === 'waiting_merge') {
-    return { text: ar ? 'في انتظار الدمج (حتى 24 ساعة)' : 'Waiting to merge (up to 24h)', tone: 'warning' };
+    return { text: ar ? 'انتظار الدمج' : 'Waiting merge', tone: 'warning' };
   }
   if (status === 'completed') {
-    return { text: ar ? 'جاهز للتسليم' : 'Ready / Delivered', tone: 'success' };
+    return { text: ar ? 'جاهز للتسليم' : 'Ready', tone: 'success' };
   }
   if (status === 'cancelled') {
     return { text: ar ? 'ملغى' : 'Cancelled', tone: 'danger' };
@@ -91,6 +81,11 @@ function avatarNode(avatarUrl: string | null, name: string, sizeClass = 'avatar-
   return el('span', initials || 'W', `avatar avatar-fallback ${sizeClass}`);
 }
 
+function fileExtBadge(file: FileDTO): string {
+  const ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+  return ext === 'JPEG' ? 'JPG' : ext.slice(0, 4);
+}
+
 export interface AccountViewOptions {
   root: HTMLElement;
   lang: Language;
@@ -103,7 +98,7 @@ export interface AccountViewOptions {
   onOpenNewRequest: () => void;
   onOpenAddition: (trackingCode: string) => void;
   onOpenThesis?: () => void;
-  onAuthChanged: () => void;
+  onAuthChanged: () => void | Promise<void>;
 }
 
 let activePollTimer: number | undefined;
@@ -128,9 +123,9 @@ export async function renderAccount(opts: AccountViewOptions) {
   const t = ar
     ? {
         home: 'الرئيسية',
-        signOut: 'تسجيل الخروج',
+        signOut: 'خروج',
         authTitle: 'حساب الطالب',
-        authSub: 'سجّل دخولك أو أنشئ حسابك فوراً بدون الحاجة لتفعيل البريد الإلكتروني.',
+        authSub: 'دخول فوري بدون تفعيل البريد الإلكتروني.',
         tabLogin: 'تسجيل الدخول',
         tabSignup: 'إنشاء حساب',
         first: 'الاسم',
@@ -138,171 +133,177 @@ export async function renderAccount(opts: AccountViewOptions) {
         email: 'البريد الإلكتروني',
         password: 'كلمة المرور',
         passHint: '8 أحرف على الأقل',
-        avatarLabel: 'ارفع صورة يظهر فيها الوجه',
-        avatarRequiredBadge: 'خطوة أساسية قبل إنشاء الحساب',
-        avatarHint: 'اختر صورة واضحة يظهر فيها وجهك · PNG أو JPG أو WebP · حتى 2 ميجابايت',
-        avatarPickBtn: 'اختيار صورة من جهازك',
+        avatarLabel: 'صورة يظهر فيها الوجه',
+        avatarRequiredBadge: 'خطوة 1 مطلوبة',
+        avatarHint: 'PNG أو JPG أو WebP · حد أقصى 2 MB',
+        avatarPickBtn: 'اختيار صورة',
         avatarChange: 'تغيير الصورة',
         nextStep: 'التالي',
         prevStep: 'السابق',
-        stepLabel: 'الخطوة',
+        stepLabel: 'خطوة',
         ofLabel: 'من',
-        terms: 'أوافق على الشروط وسياسة حذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.',
         loginBtn: 'تسجيل الدخول',
-        signupBtn: 'إنشاء الحساب والدخول فوراً',
-        working: 'جارٍ المعالجة...',
+        signupBtn: 'إنشاء الحساب والدخول',
+        working: 'جارٍ التنفيذ...',
         notConfigured: 'خدمة الحسابات غير مهيأة حالياً.',
-        tabRequests: 'طلباتي وملفاتي',
-        tabSupport: 'الدعم المباشر',
-        tabProfile: 'الملف الشخصي',
-        newRequest: 'طلب تنسيق مجاني جديد',
-        thesisBtn: 'تجهيز مذكرة (مدفوع)',
-        emptyReqs: 'لا توجد طلبات نشطة في حسابك بعد. ابدأ أول طلب تنسيق مجاني الآن.',
-        prefsTitle: 'تفضيلات التنسيق',
-        tlReceived: 'تم الاستلام',
-        tlProgress: 'قيد التنفيذ',
-        tlMerge: 'دمج إضافة',
-        tlDone: 'جاهز للتسليم',
-        rateTitle: 'قيّم جودة التنسيق',
-        ratePlaceholder: 'تعليق اختياري عن تجربتك...',
-        rateSave: 'حفظ التقييم',
-        rateSaved: 'شكراً لتقييمك!',
-        revTitle: 'طلب تعديل بسيط (مرة واحدة)',
-        revOpenBtn: 'طلب تعديل بسيط',
-        revPlaceholder: 'اكتب التعديل البسيط المطلوب بدقة...',
-        revSend: 'إرسال طلب التعديل',
-        revSubmitted: 'تم إرسال طلب التعديل البسيط المرتبط بهذا الطلب:',
-        pushTitle: 'إشعارات الهاتف والتطبيق',
-        pushDesc: 'استلم إشعاراً فورياً بمجرد تسليم ملفك المنسّق أو رد فريق الدعم.',
-        pushEnable: 'تفعيل الإشعارات',
-        pushDisable: 'إيقاف الإشعارات',
-        pushEnabledMsg: 'الإشعارات مفعّلة على هذا الجهاز.',
-        pushUnavailable: 'إشعارات Web Push غير مهيأة على الخادم بعد (يلزم مفاتيح VAPID في Vercel).',
-        pushDenied: 'تم حظر إذن الإشعارات في المتصفح. يرجى السماح بها من إعدادات الموقع.',
-        pushUnsupported: 'المتصفح لا يدعم Web Push حالياً. على iPhone ثبّت التطبيق على الشاشة الرئيسية أولاً.',
-        submittedFiles: 'ملفاتك المرسلة',
+        tabRequests: 'طلباتي',
+        tabSupport: 'الدعم',
+        tabProfile: 'حسابي',
+        statTotal: 'الطلبات',
+        statReady: 'المكتملة',
+        statUnread: 'ردود جديدة',
+        newRequest: 'طلب جديد',
+        thesisBtn: 'تجهيز مذكرة',
+        emptyTitle: 'لا توجد طلبات بعد',
+        emptyReqs: 'ابدأ أول طلب تنسيق مجاني وسيظهر هنا مع خط زمني وتتبع مباشر.',
+        detailsSummary: 'تفاصيل الطلب والملفات المرفقة',
+        submittedFiles: 'الملفات المرسلة',
         additionsTitle: 'الإضافات',
-        deliverablesTitle: 'الملفات المستلمة (العمل المنجز)',
+        deliverablesTitle: 'العمل المنجز',
         deliveryNote: 'ملاحظة الفريق',
-        addMore: 'إضافة ملفات أو نص للدمج',
-        waitNotice: 'في انتظار دمج الإضافة حتى',
-        expiresLabel: 'الحذف التلقائي للملفات في',
-        submittedAt: 'تاريخ الإرسال',
-        deliveredAt: 'تاريخ التسليم',
+        addMore: 'إضافة للدمج',
+        waitNotice: 'انتظار الدمج حتى',
+        submittedAt: 'الإرسال',
+        deliveredAt: 'التسليم',
         view: 'عرض',
         download: 'تنزيل',
-        copy: 'نسخ الرقم',
+        copy: 'نسخ',
         copied: 'تم النسخ',
         textLabel: 'النص المرفق',
-        supportTitle: 'تواصل مباشرة مع الدعم',
-        supportSub: 'اكتب سؤالك أو ملاحظتك وسيصلك رد الفريق هنا مباشرة.',
-        supportPlaceholder: 'اكتب رسالتك لفريق الدعم...',
-        supportSend: 'إرسال الرسالة',
-        supportEmpty: 'لا توجد رسائل بعد. يمكنك بدء المحادثة الآن.',
+        prefsTitle: 'التفضيلات',
+        tlReceived: 'تم الاستلام',
+        tlProgress: 'قيد التنفيذ',
+        tlMerge: 'انتظار الدمج',
+        tlDone: 'مكتمل',
+        rateTitle: 'قيّم العمل',
+        ratePlaceholder: 'ملاحظة اختيارية...',
+        rateSave: 'إرسال',
+        rateSaved: 'شكراً لتقييمك!',
+        revOpenBtn: 'طلب تعديل بسيط',
+        revTitle: 'وصف التعديل البسيط (مرة واحدة)',
+        revPlaceholder: 'اكتب التعديل المطلوب بدقة...',
+        revSend: 'إرسال التعديل',
+        revSubmitted: 'تم طلب تعديل بسيط:',
+        supportTitle: 'الدعم المباشر',
+        supportSub: 'راسلنا وسنرد عليك هنا مباشرة.',
+        supportPlaceholder: 'اكتب رسالتك...',
+        supportSend: 'إرسال',
+        supportEmpty: 'ابدأ المحادثة مع فريق وقاية برو.',
         supportYou: 'أنت',
-        supportStaff: 'فريق وقاية',
+        supportStaff: 'الدعم',
         refresh: 'تحديث',
-        profileTitle: 'تعديل الملف الشخصي',
-        saveProfile: 'حفظ التعديلات',
-        savedProfile: 'تم تحديث بيانات الحساب بنجاح.',
-        removeAvatar: 'إزالة الصورة',
-        changePassTitle: 'تغيير كلمة المرور',
+        profileTitle: 'المعلومات الشخصية',
+        profileSub: 'حدّث اسمك أو صورتك الشخصية في أي وقت.',
+        saveProfile: 'حفظ التغييرات',
+        savedProfile: 'تم الحفظ بنجاح.',
+        changePassTitle: 'كلمة المرور',
         newPassword: 'كلمة المرور الجديدة',
-        updatePass: 'تحديث كلمة المرور',
-        passUpdated: 'تم تحديث كلمة المرور بنجاح.',
+        updatePass: 'تحديث',
+        passUpdated: 'تم تحديث كلمة المرور.',
+        pushTitle: 'إشعارات التطبيق',
+        pushDesc: 'تنبيه فوري عند تسليم ملفك أو رد الدعم.',
+        pushEnable: 'تفعيل الإشعارات',
+        pushDisable: 'إيقاف الإشعارات',
+        pushEnabledMsg: 'الإشعارات مفعّلة.',
+        pushUnavailable: 'قريباً — بانتظار تفعيل مفاتيح الإشعارات على الخادم.',
+        pushDenied: 'الإشعارات محظورة من إعدادات المتصفح.',
+        pushUnsupported: 'غير مدعوم بهذا المتصفح (على iPhone ثبّت التطبيق أولاً).',
         loading: 'جارٍ تحميل حسابك...'
       }
     : {
         home: 'Home',
         signOut: 'Sign out',
         authTitle: 'Student account',
-        authSub: 'Sign in or create your account instantly — no email verification required.',
+        authSub: 'Instant access — no email verification needed.',
         tabLogin: 'Sign in',
-        tabSignup: 'Create account',
+        tabSignup: 'Sign up',
         first: 'First name',
         last: 'Last name',
         email: 'Email address',
         password: 'Password',
-        passHint: 'At least 8 characters',
-        avatarLabel: 'Upload a photo showing your face',
-        avatarRequiredBadge: 'Required step before creating your account',
-        avatarHint: 'Choose a clear photo where your face is visible · PNG, JPG or WebP · Up to 2 MB',
-        avatarPickBtn: 'Choose photo from device',
+        passHint: '8+ characters',
+        avatarLabel: 'Face-visible photo',
+        avatarRequiredBadge: 'Step 1 required',
+        avatarHint: 'PNG, JPG, or WebP · max 2 MB',
+        avatarPickBtn: 'Choose photo',
         avatarChange: 'Change photo',
         nextStep: 'Next',
-        prevStep: 'Previous',
+        prevStep: 'Back',
         stepLabel: 'Step',
         ofLabel: 'of',
-        terms: 'I agree to the terms and 48-hour deletion policy for submitted and delivered files.',
         loginBtn: 'Sign in',
-        signupBtn: 'Create account & enter',
-        working: 'Processing...',
+        signupBtn: 'Create account',
+        working: 'Working...',
         notConfigured: 'Account service is not configured yet.',
-        tabRequests: 'My requests & files',
-        tabSupport: 'Direct support',
+        tabRequests: 'Requests',
+        tabSupport: 'Support',
         tabProfile: 'Profile',
-        newRequest: 'New free formatting request',
-        thesisBtn: 'Thesis prep (paid)',
-        emptyReqs: 'No active requests yet. Submit your first free formatting request now.',
-        prefsTitle: 'Formatting preferences',
+        statTotal: 'Requests',
+        statReady: 'Ready',
+        statUnread: 'Unread',
+        newRequest: 'New request',
+        thesisBtn: 'Thesis prep',
+        emptyTitle: 'No requests yet',
+        emptyReqs: 'Start your first free formatting request to track it right here.',
+        detailsSummary: 'Request details & attachments',
+        submittedFiles: 'Submitted files',
+        additionsTitle: 'Additions',
+        deliverablesTitle: 'Completed work',
+        deliveryNote: 'Team note',
+        addMore: 'Add to merge',
+        waitNotice: 'Merge wait until',
+        submittedAt: 'Sent',
+        deliveredAt: 'Delivered',
+        view: 'View',
+        download: 'Download',
+        copy: 'Copy',
+        copied: 'Copied',
+        textLabel: 'Attached text',
+        prefsTitle: 'Preferences',
         tlReceived: 'Received',
         tlProgress: 'In progress',
         tlMerge: 'Merge wait',
         tlDone: 'Delivered',
-        rateTitle: 'Rate this delivery',
-        ratePlaceholder: 'Optional feedback comment...',
-        rateSave: 'Save rating',
+        rateTitle: 'Rate work',
+        ratePlaceholder: 'Optional note...',
+        rateSave: 'Save',
         rateSaved: 'Thanks for rating!',
-        revTitle: 'Minor revision request (1 allowed)',
-        revOpenBtn: 'Request minor revision',
-        revPlaceholder: 'Describe the small edit you need...',
-        revSend: 'Send revision request',
-        revSubmitted: 'Minor revision submitted for this request:',
-        pushTitle: 'App & Push Notifications',
-        pushDesc: 'Get instant alerts on your device when your file is delivered or support replies.',
-        pushEnable: 'Enable notifications',
-        pushDisable: 'Disable notifications',
-        pushEnabledMsg: 'Push notifications are active on this device.',
-        pushUnavailable: 'Web Push is not configured on the server yet (VAPID keys needed in Vercel).',
-        pushDenied: 'Notification permission is blocked in your browser settings.',
-        pushUnsupported: 'Web Push is unsupported here. On iPhone, add the app to Home Screen first.',
-        submittedFiles: 'Your submitted files',
-        additionsTitle: 'Additions',
-        deliverablesTitle: 'Received files (completed work)',
-        deliveryNote: 'Team note',
-        addMore: 'Add files or text to merge',
-        waitNotice: 'Waiting to merge addition until',
-        expiresLabel: 'Auto-deletion scheduled',
-        submittedAt: 'Submitted',
-        deliveredAt: 'Delivered',
-        view: 'View',
-        download: 'Download',
-        copy: 'Copy code',
-        copied: 'Copied',
-        textLabel: 'Attached text',
-        supportTitle: 'Message support directly',
-        supportSub: 'Send a question or note and our team will reply right here.',
-        supportPlaceholder: 'Write your message to support...',
-        supportSend: 'Send message',
-        supportEmpty: 'No messages yet. Start a conversation anytime.',
+        revOpenBtn: 'Minor revision',
+        revTitle: 'One minor revision allowed',
+        revPlaceholder: 'Describe the small edit...',
+        revSend: 'Submit edit',
+        revSubmitted: 'Revision requested:',
+        supportTitle: 'Direct support',
+        supportSub: 'Message us and receive replies here.',
+        supportPlaceholder: 'Write a message...',
+        supportSend: 'Send',
+        supportEmpty: 'Start a conversation with WI9AYAH PRO.',
         supportYou: 'You',
-        supportStaff: 'WI9AYAH Support',
+        supportStaff: 'Support',
         refresh: 'Refresh',
-        profileTitle: 'Edit profile',
+        profileTitle: 'Personal info',
+        profileSub: 'Update your name or profile photo anytime.',
         saveProfile: 'Save changes',
-        savedProfile: 'Profile updated successfully.',
-        removeAvatar: 'Remove picture',
-        changePassTitle: 'Change password',
+        savedProfile: 'Saved.',
+        changePassTitle: 'Password',
         newPassword: 'New password',
-        updatePass: 'Update password',
-        passUpdated: 'Password updated successfully.',
-        loading: 'Loading your account...'
+        updatePass: 'Update',
+        passUpdated: 'Password updated.',
+        pushTitle: 'Push alerts',
+        pushDesc: 'Get notified when files arrive or support replies.',
+        pushEnable: 'Enable alerts',
+        pushDisable: 'Disable alerts',
+        pushEnabledMsg: 'Alerts enabled.',
+        pushUnavailable: 'Coming soon — server push keys pending.',
+        pushDenied: 'Notifications blocked in browser settings.',
+        pushUnsupported: 'Not supported here (add to Home Screen on iPhone).',
+        loading: 'Loading account...'
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
-    <a class="brand" href="/" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'حسابي' : 'My Account'}</small></span></a>
+    <a class="brand" href="/" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'مساحة الطالب' : 'Student Portal'}</small></span></a>
     <div class="header-actions">
-      <button class="secondary" id="acc-home" type="button">${t.home}</button>
+      <button class="secondary small" id="acc-home" type="button">${t.home}</button>
       <button class="language" id="acc-lang" type="button">${ar ? 'English' : 'العربية'}</button>
     </div>
   </div></header>
@@ -344,7 +345,7 @@ export async function renderAccount(opts: AccountViewOptions) {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       await supabase.auth.signOut().catch(() => {});
-      opts.onAuthChanged();
+      await opts.onAuthChanged();
       renderAuthCard(body, 'login', getApiErrorMessage('unauthorized', lang));
       return;
     }
@@ -356,14 +357,12 @@ export async function renderAccount(opts: AccountViewOptions) {
 
   function renderAuthCard(container: HTMLElement, mode: 'login' | 'signup', notice: string) {
     container.replaceChildren();
-    const card = el('section', undefined, 'auth-card');
-    card.append(el('span', 'WI9AYAH PRO / ACCOUNT', 'kicker'));
+    const card = el('section', undefined, 'auth-card clean-auth-card');
+    card.append(el('span', 'WI9AYAH PRO', 'kicker'));
     card.append(el('h1', t.authTitle));
-    card.append(el('p', t.authSub, 'admin-date'));
+    card.append(el('p', t.authSub, 'clean-muted'));
 
-    if (notice) {
-      card.append(el('div', notice, 'admin-alert info'));
-    }
+    if (notice) card.append(el('div', notice, 'admin-alert info'));
 
     const tabs = el('div', undefined, 'seg-tabs');
     const loginTab = el('button', t.tabLogin, mode === 'login' ? 'seg-tab active' : 'seg-tab');
@@ -373,18 +372,15 @@ export async function renderAccount(opts: AccountViewOptions) {
     tabs.append(loginTab, signupTab);
     card.append(tabs);
 
-    const formHolder = el('div');
-    card.append(formHolder);
-
-    loginTab.addEventListener('click', () => renderAuthCard(container, 'login', ''));
-    signupTab.addEventListener('click', () => renderAuthCard(container, 'signup', ''));
-
     const form = el('form', undefined, 'auth-form');
     const errorEl = el('p', '', 'error');
     errorEl.setAttribute('role', 'alert');
 
+    loginTab.addEventListener('click', () => renderAuthCard(container, 'login', ''));
+    signupTab.addEventListener('click', () => renderAuthCard(container, 'signup', ''));
+
     if (mode === 'login') {
-      const emailL = el('label', t.email);
+      const emailL = el('label', t.email, 'field-block');
       const emailI = el('input');
       emailI.type = 'email';
       emailI.dir = 'ltr';
@@ -392,7 +388,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       emailI.autocomplete = 'email';
       emailL.append(emailI);
 
-      const passL = el('label', t.password);
+      const passL = el('label', t.password, 'field-block');
       const passI = el('input');
       passI.type = 'password';
       passI.dir = 'ltr';
@@ -400,7 +396,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       passI.autocomplete = 'current-password';
       passL.append(passI);
 
-      const submitBtn = el('button', t.loginBtn, 'primary');
+      const submitBtn = el('button', t.loginBtn, 'primary full-btn');
       submitBtn.type = 'submit';
       form.append(emailL, passL, errorEl, submitBtn);
 
@@ -415,12 +411,10 @@ export async function renderAccount(opts: AccountViewOptions) {
             password: passI.value
           });
           if (error || !data.session?.access_token) {
-            errorEl.textContent = ar
-              ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
-              : 'Invalid email or password.';
+            errorEl.textContent = ar ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' : 'Invalid email or password.';
             return;
           }
-          opts.onAuthChanged();
+          await opts.onAuthChanged();
           const fresh = await fetchAccountMe(data.session.access_token);
           renderPortal(container, data.session.access_token, fresh, 'requests');
         } catch (err) {
@@ -439,19 +433,16 @@ export async function renderAccount(opts: AccountViewOptions) {
         form.replaceChildren();
         errorEl.textContent = '';
 
-        const progressLabel = el('div', `${t.stepLabel} ${signupStep} ${t.ofLabel} 2`, 'progress-label');
-        const progressBar = el('div', undefined, 'progress');
-        progressBar.append(
-          el('span', undefined, 'filled'),
-          el('span', undefined, signupStep === 2 ? 'filled' : '')
-        );
-        form.append(progressLabel, progressBar);
+        const progLbl = el('div', `${t.stepLabel} ${signupStep} ${t.ofLabel} 2`, 'progress-label num-latn');
+        const progBar = el('div', undefined, 'progress');
+        progBar.append(el('span', undefined, 'filled'), el('span', undefined, signupStep === 2 ? 'filled' : ''));
+        form.append(progLbl, progBar);
 
         if (signupStep === 1) {
-          const stepBox = el('div', undefined, 'avatar-step-box');
-          stepBox.append(el('span', t.avatarRequiredBadge, 'tag warning'));
-          stepBox.append(el('h2', t.avatarLabel));
-          stepBox.append(el('p', t.avatarHint, 'admin-date'));
+          const box = el('div', undefined, 'avatar-step-box');
+          box.append(el('span', t.avatarRequiredBadge, 'tag warning'));
+          box.append(el('h2', t.avatarLabel));
+          box.append(el('p', t.avatarHint, 'clean-muted num-latn'));
 
           let previewNode = pickedPreviewUrl
             ? (() => {
@@ -507,12 +498,11 @@ export async function renderAccount(opts: AccountViewOptions) {
             drawSignupStep();
           });
 
-          stepBox.append(previewNode, uploadLabel, pickedName);
-          form.append(stepBox, errorEl, nextBtn);
+          box.append(previewNode, uploadLabel, pickedName);
+          form.append(box, errorEl, nextBtn);
           return;
         }
 
-        // Step 2: Account details after face photo is uploaded
         const chosenRow = el('div', undefined, 'avatar-chosen-row');
         const thumb = el('img', undefined, 'avatar avatar-md');
         thumb.src = pickedPreviewUrl;
@@ -529,38 +519,32 @@ export async function renderAccount(opts: AccountViewOptions) {
         chosenRow.append(thumb, chosenMeta);
 
         const row = el('div', undefined, 'form-two-col');
-        const firstL = el('label', t.first);
+        const firstL = el('label', t.first, 'field-block');
         const firstI = el('input');
         firstI.required = true;
         firstI.maxLength = 100;
-        firstI.autocomplete = 'given-name';
         firstL.append(firstI);
 
-        const lastL = el('label', t.last);
+        const lastL = el('label', t.last, 'field-block');
         const lastI = el('input');
         lastI.required = true;
         lastI.maxLength = 100;
-        lastI.autocomplete = 'family-name';
         lastL.append(lastI);
         row.append(firstL, lastL);
 
-        const emailL = el('label', t.email);
+        const emailL = el('label', t.email, 'field-block');
         const emailI = el('input');
         emailI.type = 'email';
         emailI.dir = 'ltr';
         emailI.required = true;
-        emailI.maxLength = 254;
-        emailI.autocomplete = 'email';
         emailL.append(emailI);
 
-        const passL = el('label', `${t.password} (${t.passHint})`);
+        const passL = el('label', `${t.password} (${t.passHint})`, 'field-block');
         const passI = el('input');
         passI.type = 'password';
         passI.dir = 'ltr';
         passI.required = true;
         passI.minLength = 8;
-        passI.maxLength = 128;
-        passI.autocomplete = 'new-password';
         passL.append(passI);
 
         const termsL = el('label', undefined, 'check');
@@ -569,29 +553,17 @@ export async function renderAccount(opts: AccountViewOptions) {
         termsC.required = true;
         const termsSpan = el('span');
         if (ar) {
-          const l1 = el('a', 'الشروط والأحكام', 'inline-link');
-          l1.href = '/terms';
-          l1.target = '_blank';
-          l1.rel = 'noopener noreferrer';
-          const l2 = el('a', 'سياسة الخصوصية', 'inline-link');
-          l2.href = '/privacy';
-          l2.target = '_blank';
-          l2.rel = 'noopener noreferrer';
-          termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف ملفات الطلبات والملفات المسلّمة خلال 48 ساعة.');
+          const l1 = el('a', 'الشروط', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
+          const l2 = el('a', 'الخصوصية', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
+          termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف الملفات بعد 48 ساعة.');
         } else {
-          const l1 = el('a', 'Terms of Service', 'inline-link');
-          l1.href = '/terms';
-          l1.target = '_blank';
-          l1.rel = 'noopener noreferrer';
-          const l2 = el('a', 'Privacy Policy', 'inline-link');
-          l2.href = '/privacy';
-          l2.target = '_blank';
-          l2.rel = 'noopener noreferrer';
-          termsSpan.append('I agree to the ', l1, ', ', l2, ', and 48-hour deletion of request and delivered files.');
+          const l1 = el('a', 'Terms', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
+          const l2 = el('a', 'Privacy', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
+          termsSpan.append('I agree to ', l1, ', ', l2, ', and 48h file deletion.');
         }
         termsL.append(termsC, termsSpan);
 
-        const actions = el('div', undefined, 'dialog-actions');
+        const actions = el('div', undefined, 'service-form-actions');
         const backBtn = el('button', t.prevStep, 'secondary');
         backBtn.type = 'button';
         backBtn.addEventListener('click', () => {
@@ -635,7 +607,7 @@ export async function renderAccount(opts: AccountViewOptions) {
               return;
             }
             if (pickedPreviewUrl) URL.revokeObjectURL(pickedPreviewUrl);
-            opts.onAuthChanged();
+            await opts.onAuthChanged();
             const fresh = await fetchAccountMe(data.session.access_token);
             renderPortal(container, data.session.access_token, fresh, 'requests');
           } catch (err) {
@@ -650,7 +622,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       drawSignupStep();
     }
 
-    formHolder.append(form);
+    card.append(form);
     container.append(card);
   }
 
@@ -665,14 +637,14 @@ export async function renderAccount(opts: AccountViewOptions) {
 
     const headerActions = root.querySelector('.header-actions')!;
     if (!headerActions.querySelector('#acc-signout')) {
-      const signOutBtn = el('button', t.signOut, 'secondary');
+      const signOutBtn = el('button', t.signOut, 'secondary small');
       signOutBtn.id = 'acc-signout';
       signOutBtn.type = 'button';
       signOutBtn.addEventListener('click', async () => {
         clearAccountPolling();
         await supabase!.auth.signOut().catch(() => {});
         signOutBtn.remove();
-        opts.onAuthChanged();
+        await opts.onAuthChanged();
         renderAuthCard(body, 'login', '');
       });
       headerActions.prepend(signOutBtn);
@@ -682,39 +654,55 @@ export async function renderAccount(opts: AccountViewOptions) {
       clearAccountPolling();
       container.replaceChildren();
 
-      // Profile Summary Header
-      const profileBar = el('section', undefined, 'account-header');
-      const idBlock = el('div', undefined, 'account-identity');
-      idBlock.append(avatarNode(data.profile.avatarUrl, data.profile.name, 'avatar-lg'));
-      const names = el('div');
+      const readyCount = data.requests.filter(r => r.status === 'completed').length;
+
+      // Clean, airy Profile Header Card
+      const hero = el('section', undefined, 'acc-hero-card');
+      const heroTop = el('div', undefined, 'acc-hero-top');
+      const idBlock = el('div', undefined, 'acc-identity');
+      idBlock.append(avatarNode(data.profile.avatarUrl, data.profile.name, 'avatar-ring-lg'));
+      const names = el('div', undefined, 'acc-id-text');
       names.append(el('h1', data.profile.name));
-      const em = el('p', data.profile.email, 'admin-email');
+      const em = el('span', data.profile.email, 'acc-email');
       em.dir = 'ltr';
       names.append(em);
       idBlock.append(names);
 
-      const ctaBlock = el('div', undefined, 'account-header-actions');
-      const newReqBtn = el('button', `+ ${t.newRequest}`, 'primary');
+      const ctaBlock = el('div', undefined, 'acc-hero-actions');
+      const newReqBtn = el('button', `+ ${t.newRequest}`, 'primary small');
       newReqBtn.type = 'button';
       newReqBtn.addEventListener('click', () => opts.onOpenNewRequest());
       ctaBlock.append(newReqBtn);
       if (opts.onOpenThesis) {
-        const thBtn = el('button', t.thesisBtn, 'secondary');
+        const thBtn = el('button', t.thesisBtn, 'secondary small');
         thBtn.type = 'button';
         thBtn.addEventListener('click', () => opts.onOpenThesis?.());
         ctaBlock.append(thBtn);
       }
+      heroTop.append(idBlock, ctaBlock);
 
-      profileBar.append(idBlock, ctaBlock);
-      container.append(profileBar);
+      const metricsRow = el('div', undefined, 'acc-metrics');
+      const mkMetric = (val: number, lbl: string, tone = '') => {
+        const m = el('div', undefined, `acc-metric${tone ? ` is-${tone}` : ''}`);
+        m.append(el('strong', String(val), 'num-latn'), el('span', lbl));
+        return m;
+      };
+      metricsRow.append(
+        mkMetric(data.requests.length, t.statTotal),
+        mkMetric(readyCount, t.statReady, 'good'),
+        mkMetric(data.unreadSupportCount, t.statUnread, data.unreadSupportCount > 0 ? 'warn' : '')
+      );
 
-      // Tabs
-      const tabs = el('div', undefined, 'portal-tabs');
+      hero.append(heroTop, metricsRow);
+      container.append(hero);
+
+      // Clean Segmented Tab Bar
+      const tabs = el('div', undefined, 'acc-tabs');
       const mkTab = (id: 'requests' | 'support' | 'profile', label: string, badge = 0) => {
-        const b = el('button', undefined, activeTab === id ? 'portal-tab active' : 'portal-tab');
+        const b = el('button', undefined, activeTab === id ? 'acc-tab is-active' : 'acc-tab');
         b.type = 'button';
         b.append(el('span', label));
-        if (badge > 0) b.append(el('span', String(badge), 'count-badge'));
+        if (badge > 0) b.append(el('span', String(badge), 'acc-tab-badge num-latn'));
         b.addEventListener('click', () => {
           activeTab = id;
           draw();
@@ -728,7 +716,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       );
       container.append(tabs);
 
-      const panel = el('section', undefined, 'portal-panel');
+      const panel = el('section', undefined, 'acc-panel');
       container.append(panel);
 
       if (activeTab === 'requests') drawRequestsTab(panel);
@@ -737,13 +725,18 @@ export async function renderAccount(opts: AccountViewOptions) {
     }
 
     function fileRow(file: FileDTO, highlight = false) {
-      const li = el('li', undefined, highlight ? 'file-row-delivered' : undefined);
-      const label = el('span', `${file.name} · ${formatBytes(file.size)}`);
-      label.dir = 'auto';
-      const btns = el('div', undefined, 'admin-meta');
+      const li = el('li', undefined, `acc-file-row${highlight ? ' is-delivered' : ''}`);
+      const info = el('div', undefined, 'acc-file-info');
+      info.append(el('span', fileExtBadge(file), `acc-ext-pill${isImageFile(file) ? ' is-img' : highlight ? ' is-done' : ''}`));
+      const meta = el('div', undefined, 'acc-file-meta');
+      const nameEl = el('strong', file.name);
+      nameEl.dir = 'auto';
+      meta.append(nameEl, el('small', formatBytes(file.size), 'num-latn'));
+      info.append(meta);
 
+      const btns = el('div', undefined, 'acc-file-btns');
       if (file.contentType === 'application/pdf' || isImageFile(file)) {
-        const viewBtn = el('button', t.view, 'text-button');
+        const viewBtn = el('button', t.view, 'acc-mini-btn');
         viewBtn.type = 'button';
         viewBtn.addEventListener('click', async () => {
           viewBtn.disabled = true;
@@ -758,8 +751,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         });
         btns.append(viewBtn);
       }
-
-      const dlBtn = el('button', t.download, 'text-button');
+      const dlBtn = el('button', t.download, 'acc-mini-btn is-primary');
       dlBtn.type = 'button';
       dlBtn.addEventListener('click', async () => {
         dlBtn.disabled = true;
@@ -777,7 +769,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         }
       });
       btns.append(dlBtn);
-      li.append(label, btns);
+      li.append(info, btns);
       return li;
     }
 
@@ -785,21 +777,12 @@ export async function renderAccount(opts: AccountViewOptions) {
       const hasMerge = r.additions.length > 0 || r.status === 'waiting_merge';
       const steps: { label: string; state: 'done' | 'active' | 'pending' }[] = [
         { label: t.tlReceived, state: 'done' },
-        {
-          label: t.tlProgress,
-          state: r.status === 'completed' || hasMerge ? 'done' : 'active'
-        }
+        { label: t.tlProgress, state: r.status === 'completed' || hasMerge ? 'done' : 'active' }
       ];
       if (hasMerge) {
-        steps.push({
-          label: t.tlMerge,
-          state: r.status === 'completed' ? 'done' : 'active'
-        });
+        steps.push({ label: t.tlMerge, state: r.status === 'completed' ? 'done' : 'active' });
       }
-      steps.push({
-        label: t.tlDone,
-        state: r.status === 'completed' ? 'done' : 'pending'
-      });
+      steps.push({ label: t.tlDone, state: r.status === 'completed' ? 'done' : 'pending' });
 
       const ol = el('ol', undefined, 'req-timeline');
       steps.forEach(s => {
@@ -818,24 +801,23 @@ export async function renderAccount(opts: AccountViewOptions) {
       if (r.lineSpacing && r.lineSpacing !== 'default') chips.push(getSpacingLabel(r.lineSpacing, lang));
       if (!chips.length && !r.formattingNotes) return null;
 
-      const wrap = el('div', undefined, 'prefs-display');
+      const wrap = el('div', undefined, 'acc-prefs-clean');
       if (chips.length) {
         const row = el('div', undefined, 'pref-chips-summary');
         chips.forEach(c => row.append(el('span', c, 'pref-chip')));
         wrap.append(row);
       }
-      if (r.formattingNotes) {
-        wrap.append(el('small', `${t.prefsTitle}: ${r.formattingNotes}`, 'admin-date'));
-      }
+      if (r.formattingNotes) wrap.append(el('small', `${t.prefsTitle}: ${r.formattingNotes}`, 'clean-muted'));
       return wrap;
     }
 
     function renderFeedbackControls(r: AccountRequestDTO): HTMLElement {
       const wrap = el('div', undefined, 'feedback-panel');
 
-      // Star Rating
-      const rateBox = el('div', undefined, 'rate-box');
-      rateBox.append(el('strong', t.rateTitle));
+      // Compact Star Rating Bar
+      const rateBox = el('div', undefined, 'rate-box-clean');
+      const rateTop = el('div', undefined, 'rate-top-line');
+      rateTop.append(el('strong', t.rateTitle));
       let chosen = r.rating || 0;
       const starsRow = el('div', undefined, 'star-row');
       const starBtns: HTMLButtonElement[] = [];
@@ -850,7 +832,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       for (let i = 1; i <= 5; i++) {
         const sb = el('button', i <= chosen ? '★' : '☆', `star-btn${i <= chosen ? ' is-filled' : ''}`);
         sb.type = 'button';
-        sb.setAttribute('aria-label', `${i} / 5`);
+        sb.setAttribute('aria-label', `${i}/5`);
         sb.addEventListener('click', () => {
           chosen = i;
           syncStars();
@@ -858,6 +840,8 @@ export async function renderAccount(opts: AccountViewOptions) {
         starBtns.push(sb);
         starsRow.append(sb);
       }
+      rateTop.append(starsRow);
+
       const commentInp = el('input');
       commentInp.type = 'text';
       commentInp.maxLength = 1000;
@@ -888,21 +872,20 @@ export async function renderAccount(opts: AccountViewOptions) {
       });
       const rateRow = el('div', undefined, 'rate-actions-row');
       rateRow.append(commentInp, rateBtn);
-      rateBox.append(starsRow, rateRow, rateMsg, rateErr);
+      rateBox.append(rateTop, rateRow, rateMsg, rateErr);
       wrap.append(rateBox);
 
       // Single Minor Revision Request
       const revBox = el('div', undefined, 'revision-box');
       if ((r.revisionCount || 0) >= 1) {
-        revBox.append(
-          el('strong', t.revSubmitted),
-          el('p', r.revisionNote || '', 'admin-text')
-        );
+        const submitted = el('div', undefined, 'acc-rev-done');
+        submitted.append(el('strong', t.revSubmitted), el('p', r.revisionNote || ''));
+        revBox.append(submitted);
       } else {
-        const revToggle = el('button', `↻ ${t.revOpenBtn}`, 'secondary small');
+        const revToggle = el('button', `↻ ${t.revOpenBtn}`, 'acc-mini-btn');
         revToggle.type = 'button';
         const revForm = el('form', undefined, 'revision-form hidden');
-        revForm.append(el('small', t.revTitle, 'admin-date'));
+        revForm.append(el('small', t.revTitle, 'clean-muted'));
         const revArea = el('textarea');
         revArea.rows = 2;
         revArea.maxLength = 1500;
@@ -941,13 +924,24 @@ export async function renderAccount(opts: AccountViewOptions) {
         revBox.append(revToggle, revForm);
       }
       wrap.append(revBox);
-
       return wrap;
     }
 
     function drawRequestsTab(panel: HTMLElement) {
-      const topRow = el('div', undefined, 'panel-top-row');
-      const refreshBtn = el('button', t.refresh, 'secondary');
+      if (!data.requests.length) {
+        const empty = el('div', undefined, 'acc-empty-state');
+        empty.append(el('h2', t.emptyTitle), el('p', t.emptyReqs, 'clean-muted'));
+        const btn = el('button', `+ ${t.newRequest}`, 'primary');
+        btn.type = 'button';
+        btn.addEventListener('click', () => opts.onOpenNewRequest());
+        empty.append(btn);
+        panel.append(empty);
+        return;
+      }
+
+      const topRow = el('div', undefined, 'acc-list-bar');
+      topRow.append(el('small', `${t.statTotal}: ${data.requests.length}`, 'clean-muted num-latn'));
+      const refreshBtn = el('button', t.refresh, 'acc-mini-btn');
       refreshBtn.type = 'button';
       refreshBtn.addEventListener('click', async () => {
         refreshBtn.disabled = true;
@@ -961,27 +955,16 @@ export async function renderAccount(opts: AccountViewOptions) {
       topRow.append(refreshBtn);
       panel.append(topRow);
 
-      if (!data.requests.length) {
-        const empty = el('div', undefined, 'empty-card');
-        empty.append(el('p', t.emptyReqs));
-        const btn = el('button', `+ ${t.newRequest}`, 'primary');
-        btn.type = 'button';
-        btn.addEventListener('click', () => opts.onOpenNewRequest());
-        empty.append(btn);
-        panel.append(empty);
-        return;
-      }
-
-      const list = el('div', undefined, 'admin-cards');
+      const list = el('div', undefined, 'acc-req-list');
       const countdownEls: { node: HTMLElement; expiresAt: string }[] = [];
 
       for (const r of data.requests) {
-        const card = el('article', undefined, 'request-card');
-        const head = el('div', undefined, 'request-card-head');
-        const left = el('div', undefined, 'admin-meta');
-        const codeStrong = el('strong', r.code, 'req-code');
+        const card = el('article', undefined, `acc-req-card${r.status === 'completed' ? ' is-ready' : ''}`);
+        const head = el('div', undefined, 'acc-req-head');
+        const idGroup = el('div', undefined, 'acc-req-id');
+        const codeStrong = el('strong', r.code, 'req-code num-latn');
         codeStrong.dir = 'ltr';
-        const copyBtn = el('button', t.copy, 'text-button copy-mini');
+        const copyBtn = el('button', t.copy, 'acc-copy-btn');
         copyBtn.type = 'button';
         copyBtn.addEventListener('click', async () => {
           try {
@@ -991,126 +974,117 @@ export async function renderAccount(opts: AccountViewOptions) {
           } catch { /* ignore */ }
         });
         const st = statusLabel(r.status, ar);
-        const cd = formatCountdown(r.expiresAt, lang);
-        const cdPill = el('span', `⏱ ${cd.label}`, `countdown-pill is-${cd.level}`);
-        countdownEls.push({ node: cdPill, expiresAt: r.expiresAt });
-        left.append(codeStrong, copyBtn, el('span', st.text, `tag ${st.tone}`), cdPill);
+        idGroup.append(codeStrong, copyBtn, el('span', st.text, `tag ${st.tone}`));
 
-        const addBtn = el('button', `+ ${t.addMore}`, 'secondary');
-        addBtn.type = 'button';
-        addBtn.addEventListener('click', () => opts.onOpenAddition(r.code));
-        head.append(left, addBtn);
+        const cd = formatCountdown(r.expiresAt, lang);
+        const cdPill = el('span', cd.label, `countdown-pill num-latn is-${cd.level}`);
+        countdownEls.push({ node: cdPill, expiresAt: r.expiresAt });
+        head.append(idGroup, cdPill);
         card.append(head);
 
-        if (r.status !== 'cancelled') {
-          card.append(renderTimeline(r));
-        }
-
-        const dates = el('div', undefined, 'admin-meta');
-        dates.append(
-          el('small', `${t.submittedAt}: ${formatDateTime(r.createdAt, lang)}`, 'admin-date'),
-          el('small', `${t.expiresLabel}: ${formatDateTime(r.expiresAt, lang)}`, 'admin-date')
-        );
-        card.append(dates);
-
-        const prefsEl = renderPrefsChips(r);
-        if (prefsEl) card.append(prefsEl);
+        if (r.status !== 'cancelled') card.append(renderTimeline(r));
 
         if (r.activeWaitUntil) {
-          card.append(
-            el('div', `${t.waitNotice}: ${formatDateTime(r.activeWaitUntil, lang)}`, 'admin-alert warning')
-          );
+          card.append(el('div', `${t.waitNotice}: ${formatDateTimeLatn(r.activeWaitUntil, lang)}`, 'admin-alert warning num-latn'));
         }
 
-        // Deliverables (completed files received from team!) + Rating & single revision
+        // Highlighted Deliverables section
         if (r.deliverables.length || r.deliveryNote || r.status === 'completed') {
-          const delivBox = el('section', undefined, 'deliverables-box');
-          delivBox.append(el('h3', t.deliverablesTitle));
-          if (r.deliveredAt) {
-            delivBox.append(el('small', `${t.deliveredAt}: ${formatDateTime(r.deliveredAt, lang)}`, 'admin-date'));
-          }
-          if (r.deliveryNote) {
-            delivBox.append(el('p', r.deliveryNote, 'admin-text'));
-          }
+          const deliv = el('section', undefined, 'acc-deliv-card');
+          const dHead = el('div', undefined, 'acc-deliv-head');
+          dHead.append(el('h3', t.deliverablesTitle));
+          if (r.deliveredAt) dHead.append(el('small', formatDateTimeLatn(r.deliveredAt, lang), 'clean-muted num-latn'));
+          deliv.append(dHead);
+          if (r.deliveryNote) deliv.append(el('p', r.deliveryNote, 'acc-note-text'));
           if (r.deliverables.length) {
-            const ul = el('ul', undefined, 'admin-files');
+            const ul = el('ul', undefined, 'acc-file-list');
             r.deliverables.forEach(f => ul.append(fileRow(f, true)));
-            delivBox.append(ul);
+            deliv.append(ul);
           }
-          if (r.status === 'completed') {
-            delivBox.append(renderFeedbackControls(r));
-          }
-          card.append(delivBox);
+          if (r.status === 'completed') deliv.append(renderFeedbackControls(r));
+          card.append(deliv);
         }
 
-        // Submitted files & text
-        if (r.files.length) {
-          const sec = el('section');
-          sec.append(el('h3', t.submittedFiles));
-          const ul = el('ul', undefined, 'admin-files');
-          r.files.forEach(f => ul.append(fileRow(f)));
-          sec.append(ul);
-          card.append(sec);
-        }
-        if (r.text) {
-          const sec = el('section');
-          sec.append(el('h3', t.textLabel), el('p', r.text, 'admin-text'));
-          card.append(sec);
+        // Calm collapsible details for original files/prefs/additions so cards never feel cluttered
+        const hasDetails = Boolean(r.files.length || r.text || r.additions.length || (r.docType && r.docType !== 'other') || (r.citationStyle && r.citationStyle !== 'none') || r.formattingNotes);
+        if (hasDetails) {
+          const det = el('details', undefined, 'acc-details');
+          det.open = r.status !== 'completed';
+          const countHint = r.files.length + r.additions.reduce((acc, a) => acc + a.files.length, 0);
+          const sum = el('summary', countHint > 0 ? `${t.detailsSummary} (${countHint})` : t.detailsSummary, 'num-latn');
+          det.append(sum);
+          const bodyDiv = el('div', undefined, 'acc-details-body');
+          bodyDiv.append(el('small', `${t.submittedAt}: ${formatDateTimeLatn(r.createdAt, lang)}`, 'clean-muted num-latn'));
+          const prefsEl = renderPrefsChips(r);
+          if (prefsEl) bodyDiv.append(prefsEl);
+          if (r.files.length) {
+            const ul = el('ul', undefined, 'acc-file-list');
+            r.files.forEach(f => ul.append(fileRow(f)));
+            bodyDiv.append(ul);
+          }
+          if (r.text) bodyDiv.append(el('p', r.text, 'admin-text'));
+          r.additions.forEach((a, idx) => {
+            const addBox = el('div', undefined, 'acc-add-item');
+            addBox.append(el('small', `${t.additionsTitle} ${idx + 1} · ${formatDateTimeLatn(a.createdAt, lang)}`, 'clean-muted num-latn'));
+            if (a.files.length) {
+              const ul = el('ul', undefined, 'acc-file-list');
+              a.files.forEach(f => ul.append(fileRow(f)));
+              addBox.append(ul);
+            }
+            if (a.text) addBox.append(el('p', a.text, 'admin-text'));
+            bodyDiv.append(addBox);
+          });
+          det.append(bodyDiv);
+          card.append(det);
         }
 
-        // Additions
-        r.additions.forEach((a, idx) => {
-          const addSec = el('section', undefined, 'admin-addition');
-          addSec.append(
-            el('h3', `${t.additionsTitle} · ${idx + 1}`),
-            el('small', `${t.submittedAt}: ${formatDateTime(a.createdAt, lang)} · ${t.waitNotice}: ${formatDateTime(a.waitUntil, lang)}`, 'admin-date')
-          );
-          if (a.files.length) {
-            const ul = el('ul', undefined, 'admin-files');
-            a.files.forEach(f => ul.append(fileRow(f)));
-            addSec.append(ul);
-          }
-          if (a.text) addSec.append(el('p', a.text, 'admin-text'));
-          card.append(addSec);
-        });
+        const foot = el('div', undefined, 'acc-req-foot');
+        const addBtn = el('button', `+ ${t.addMore}`, 'acc-mini-btn');
+        addBtn.type = 'button';
+        addBtn.addEventListener('click', () => opts.onOpenAddition(r.code));
+        foot.append(addBtn);
+        card.append(foot);
 
         list.append(card);
       }
+
       panel.append(list);
 
       if (countdownEls.length) {
         countdownTimer = window.setInterval(() => {
           for (const item of countdownEls) {
             const next = formatCountdown(item.expiresAt, lang);
-            item.node.textContent = `⏱ ${next.label}`;
-            item.node.className = `countdown-pill is-${next.level}`;
+            item.node.textContent = next.label;
+            item.node.className = `countdown-pill num-latn is-${next.level}`;
           }
         }, 30_000);
       }
     }
 
     function drawSupportTab(panel: HTMLElement) {
-      const box = el('div', undefined, 'support-card');
-      const head = el('div', undefined, 'panel-top-row');
+      const box = el('div', undefined, 'acc-support-card');
+      const head = el('div', undefined, 'acc-list-bar');
       const titles = el('div');
-      titles.append(el('h2', t.supportTitle), el('p', t.supportSub, 'admin-date'));
-      const refreshBtn = el('button', t.refresh, 'secondary');
+      titles.append(el('h2', t.supportTitle), el('small', t.supportSub, 'clean-muted'));
+      const refreshBtn = el('button', t.refresh, 'acc-mini-btn');
       refreshBtn.type = 'button';
       head.append(titles, refreshBtn);
 
-      const thread = el('div', undefined, 'chat-thread');
+      const thread = el('div', undefined, 'chat-thread acc-chat-thread');
       thread.setAttribute('aria-live', 'polite');
 
-      const form = el('form', undefined, 'chat-form');
+      const form = el('form', undefined, 'acc-chat-form');
       const textarea = el('textarea');
-      textarea.rows = 3;
+      textarea.rows = 2;
       textarea.maxLength = 5000;
       textarea.placeholder = t.supportPlaceholder;
       textarea.required = true;
-      const errEl = el('p', '', 'error');
-      const sendBtn = el('button', t.supportSend, 'primary');
+      const sendBtn = el('button', t.supportSend, 'primary small');
       sendBtn.type = 'submit';
-      form.append(textarea, errEl, sendBtn);
+      const errEl = el('p', '', 'error');
+      const row = el('div', undefined, 'acc-chat-row');
+      row.append(textarea, sendBtn);
+      form.append(row, errEl);
 
       box.append(head, thread, form);
       panel.append(box);
@@ -1125,7 +1099,7 @@ export async function renderAccount(opts: AccountViewOptions) {
           const isMe = m.senderRole === 'student';
           const bubble = el('div', undefined, `chat-bubble ${isMe ? 'mine' : 'theirs'}`);
           const meta = el('div', undefined, 'chat-meta');
-          meta.append(el('strong', isMe ? t.supportYou : t.supportStaff), el('small', formatDateTime(m.createdAt, lang)));
+          meta.append(el('strong', isMe ? t.supportYou : t.supportStaff), el('small', formatDateTimeLatn(m.createdAt, lang), 'num-latn'));
           bubble.append(meta, el('p', m.body));
           thread.append(bubble);
         }
@@ -1137,7 +1111,7 @@ export async function renderAccount(opts: AccountViewOptions) {
           const res = await fetchAccountMessages(accessToken);
           data.unreadSupportCount = 0;
           renderMessages(res.messages);
-        } catch { /* ignore transient poll errors */ }
+        } catch { /* ignore */ }
       }
 
       refreshBtn.addEventListener('click', () => void loadMsgs());
@@ -1163,24 +1137,29 @@ export async function renderAccount(opts: AccountViewOptions) {
     }
 
     function drawProfileTab(panel: HTMLElement) {
-      const card = el('div', undefined, 'profile-card');
-      card.append(el('h2', t.profileTitle));
+      const grid = el('div', undefined, 'acc-profile-grid');
+
+      // Card 1: Personal Info & Avatar
+      const infoCard = el('section', undefined, 'acc-settings-card');
+      infoCard.append(el('h2', t.profileTitle), el('p', t.profileSub, 'clean-muted'));
 
       const form = el('form', undefined, 'auth-form');
       let nextAvatar: File | null = null;
-      let removeAvatar = false;
 
-      const picker = el('div', undefined, 'avatar-picker');
-      let prev = avatarNode(data.profile.avatarUrl, data.profile.name, 'avatar-lg');
+      const picker = el('div', undefined, 'acc-avatar-row');
+      let prev = avatarNode(data.profile.avatarUrl, data.profile.name, 'avatar-ring-lg');
+      const uploadLbl = el('label', undefined, 'secondary small acc-upload-btn');
       const inp = el('input');
       inp.type = 'file';
+      inp.className = 'sr-only';
       inp.accept = 'image/png,image/jpeg,image/webp';
-      const meta = el('div', undefined, 'avatar-picker-meta');
-      meta.append(el('strong', t.avatarLabel), el('small', t.avatarHint), inp);
-      picker.append(prev, meta);
+      uploadLbl.append(el('span', t.avatarChange), inp);
+      const pickerMeta = el('div', undefined, 'acc-avatar-meta');
+      pickerMeta.append(uploadLbl, el('small', t.avatarHint, 'clean-muted num-latn'));
+      picker.append(prev, pickerMeta);
 
-      const statusMsg = el('p', '', 'notice');
-      const errMsg = el('p', '', 'error');
+      const statusMsg = el('small', '', 'notice-inline');
+      const errMsg = el('small', '', 'error');
 
       inp.addEventListener('change', () => {
         const f = inp.files?.[0] || null;
@@ -1193,8 +1172,7 @@ export async function renderAccount(opts: AccountViewOptions) {
         }
         errMsg.textContent = '';
         nextAvatar = f;
-        removeAvatar = false;
-        const img = el('img', undefined, 'avatar avatar-lg');
+        const img = el('img', undefined, 'avatar avatar-ring-lg');
         img.src = URL.createObjectURL(f);
         img.alt = '';
         prev.replaceWith(img);
@@ -1202,14 +1180,14 @@ export async function renderAccount(opts: AccountViewOptions) {
       });
 
       const row = el('div', undefined, 'form-two-col');
-      const firstL = el('label', t.first);
+      const firstL = el('label', t.first, 'field-block');
       const firstI = el('input');
       firstI.required = true;
       firstI.maxLength = 100;
       firstI.value = data.profile.firstName;
       firstL.append(firstI);
 
-      const lastL = el('label', t.last);
+      const lastL = el('label', t.last, 'field-block');
       const lastI = el('input');
       lastI.required = true;
       lastI.maxLength = 100;
@@ -1230,13 +1208,12 @@ export async function renderAccount(opts: AccountViewOptions) {
             first: firstI.value.trim(),
             last: lastI.value.trim(),
             avatarFile: nextAvatar,
-            removeAvatar
+            removeAvatar: false
           });
           data.profile = updated.profile;
           nextAvatar = null;
-          removeAvatar = false;
           statusMsg.textContent = t.savedProfile;
-          opts.onAuthChanged();
+          await opts.onAuthChanged();
           draw();
         } catch (err) {
           errMsg.textContent = getApiErrorMessage(err instanceof ApiError ? err.code : 'save_failed', lang);
@@ -1244,49 +1221,19 @@ export async function renderAccount(opts: AccountViewOptions) {
           saveBtn.disabled = false;
         }
       });
+      infoCard.append(form);
 
-      // Change password section
-      const passCard = el('form', undefined, 'auth-form password-section');
-      passCard.append(el('h3', t.changePassTitle));
-      const newPassL = el('label', `${t.newPassword} (${t.passHint})`);
-      const newPassI = el('input');
-      newPassI.type = 'password';
-      newPassI.dir = 'ltr';
-      newPassI.minLength = 8;
-      newPassI.required = true;
-      newPassL.append(newPassI);
-      const passStatus = el('p', '', 'notice');
-      const passErr = el('p', '', 'error');
-      const passBtn = el('button', t.updatePass, 'secondary');
-      passBtn.type = 'submit';
-      passCard.append(newPassL, passErr, passStatus, passBtn);
-      passCard.addEventListener('submit', async e => {
-        e.preventDefault();
-        passErr.textContent = '';
-        passStatus.textContent = '';
-        if (newPassI.value.length < 8) {
-          passErr.textContent = getApiErrorMessage('weak_password', lang);
-          return;
-        }
-        passBtn.disabled = true;
-        const { error } = await supabase!.auth.updateUser({ password: newPassI.value });
-        passBtn.disabled = false;
-        if (error) passErr.textContent = getApiErrorMessage('service_error', lang);
-        else {
-          newPassI.value = '';
-          passStatus.textContent = t.passUpdated;
-        }
-      });
+      // Card 2: Notifications & Password
+      const secCol = el('div', undefined, 'acc-settings-stack');
 
-      // Push Notifications section
-      const pushCard = el('div', undefined, 'push-settings-card');
-      pushCard.append(el('h3', t.pushTitle), el('p', t.pushDesc, 'admin-date'));
-      const pushStatus = el('p', '', 'notice');
-      const pushBtn = el('button', t.pushEnable, 'secondary');
+      const pushCard = el('section', undefined, 'acc-settings-card');
+      pushCard.append(el('h2', t.pushTitle), el('p', t.pushDesc, 'clean-muted'));
+      const pushBtn = el('button', t.pushEnable, 'secondary small');
       pushBtn.type = 'button';
+      const pushStatus = el('small', '', 'clean-muted');
       pushCard.append(pushBtn, pushStatus);
 
-      const initPushState = async () => {
+      const initPush = async () => {
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
           pushBtn.disabled = true;
           pushStatus.textContent = t.pushUnsupported;
@@ -1305,15 +1252,13 @@ export async function renderAccount(opts: AccountViewOptions) {
         }
         try {
           const reg = await navigator.serviceWorker.ready;
-          const existing = await reg.pushManager.getSubscription();
-          let subscribed = Boolean(existing);
+          let subscribed = Boolean(await reg.pushManager.getSubscription());
           const syncBtn = () => {
             pushBtn.textContent = subscribed ? t.pushDisable : t.pushEnable;
-            pushBtn.className = subscribed ? 'secondary' : 'primary';
+            pushBtn.className = subscribed ? 'secondary small' : 'primary small';
             pushStatus.textContent = subscribed ? t.pushEnabledMsg : '';
           };
           syncBtn();
-
           pushBtn.addEventListener('click', async () => {
             pushBtn.disabled = true;
             try {
@@ -1350,10 +1295,45 @@ export async function renderAccount(opts: AccountViewOptions) {
           pushStatus.textContent = t.pushUnsupported;
         }
       };
-      void initPushState();
+      void initPush();
 
-      card.append(form, pushCard, passCard);
-      panel.append(card);
+      const passCard = el('section', undefined, 'acc-settings-card');
+      passCard.append(el('h2', t.changePassTitle));
+      const passForm = el('form', undefined, 'auth-form');
+      const newPassL = el('label', `${t.newPassword} (${t.passHint})`, 'field-block');
+      const newPassI = el('input');
+      newPassI.type = 'password';
+      newPassI.dir = 'ltr';
+      newPassI.minLength = 8;
+      newPassI.required = true;
+      newPassL.append(newPassI);
+      const passStatus = el('small', '', 'notice-inline');
+      const passErr = el('small', '', 'error');
+      const passBtn = el('button', t.updatePass, 'secondary small');
+      passBtn.type = 'submit';
+      passForm.append(newPassL, passErr, passStatus, passBtn);
+      passForm.addEventListener('submit', async e => {
+        e.preventDefault();
+        passErr.textContent = '';
+        passStatus.textContent = '';
+        if (newPassI.value.length < 8) {
+          passErr.textContent = getApiErrorMessage('weak_password', lang);
+          return;
+        }
+        passBtn.disabled = true;
+        const { error } = await supabase!.auth.updateUser({ password: newPassI.value });
+        passBtn.disabled = false;
+        if (error) passErr.textContent = getApiErrorMessage('service_error', lang);
+        else {
+          newPassI.value = '';
+          passStatus.textContent = t.passUpdated;
+        }
+      });
+      passCard.append(passForm);
+
+      secCol.append(pushCard, passCard);
+      grid.append(infoCard, secCol);
+      panel.append(grid);
     }
 
     draw();

@@ -62,7 +62,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 function formatDateTime(iso: string, lang: Language): string {
   try {
-    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', {
       dateStyle: 'medium',
       timeStyle: 'short'
     });

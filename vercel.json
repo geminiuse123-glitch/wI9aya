@@ -55,6 +55,22 @@
     {
       "source": "/tools/",
       "destination": "/index.html"
+    },
+    {
+      "source": "/request",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/request/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/thesis",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/thesis/",
+      "destination": "/index.html"
     }
   ],
   "headers": [

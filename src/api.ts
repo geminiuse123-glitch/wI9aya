@@ -359,6 +359,17 @@ export class ApiError extends Error {
   }
 }
 
+export function formatDateTimeLatn(iso: string, lang: Language): string {
+  try {
+    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

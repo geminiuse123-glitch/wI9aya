@@ -1,28 +1,16 @@
 import './style.css';
 import { clearAccountPolling, renderAccount } from './account';
 import { clearAdminPolling, renderAdmin } from './admin';
+import { renderRequestPage, renderThesisPage } from './forms';
 import { mountBottomNav, unmountBottomNav } from './nav';
 import { renderStaticPage, type StaticPageId } from './pages';
 import { renderToolsPage } from './tools';
 import {
-  ALLOWED_FILE_ACCEPT,
   ApiError,
-  formatBytes,
+  formatDateTimeLatn,
   getApiErrorMessage,
-  isImageFile,
   lookupRequest,
-  submitAdditionFlow,
-  submitRequestFlow,
-  submitThesisInquiry,
-  validateSelectedFiles,
-  type CitationStyle,
-  type DocType,
-  type FontChoice,
-  type FormattingPrefs,
-  type Language,
-  type LineSpacing,
-  type SubmitResult,
-  type ThesisDegree
+  type Language
 } from './api';
 import { supabase } from './supabase';
 
@@ -34,24 +22,9 @@ interface BeforeInstallPromptEvent extends Event {
 const INSTALL_DISMISSED_KEY = 'wi9ayah_pwa_banner_dismissed';
 
 let language: Language = 'ar';
-let step = 0;
-let mode: 'request' | 'addition' = 'request';
-let activeTrackingCode = '';
-let draft = {
-  text: '',
-  website: '',
-  files: [] as File[],
-  prefs: {
-    docType: 'university_research' as DocType,
-    citationStyle: 'none' as CitationStyle,
-    fontChoice: 'default' as FontChoice,
-    lineSpacing: 'default' as LineSpacing,
-    formattingNotes: ''
-  }
-};
-let submitting = false;
 let currentAccessToken = '';
 let pendingAuthNotice = '';
+let pendingReturnPath = '';
 let pendingAccountTab: 'requests' | 'support' | 'profile' = 'requests';
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 let installBannerDismissed = false;
@@ -116,9 +89,9 @@ const copy = {
     toolsFact: 'أدوات أكاديمية مجانية',
     toolsFactDesc: 'حاسبة كلمات ومولّد مراجع APA/MLA/Chicago',
     servicesTitle: 'خدمات تناسب مرحلتك الدراسية',
-    servicesIntro: 'ابدأ بالتنسيق المجاني فوراً، أو احجز استشارة تجهيز مذكرتك الجامعية مع فريقنا المتخصص.',
+    servicesIntro: 'ابدأ بالتنسيق المجاني فوراً عبر صفحة طلب واضحة، أو احجز تجهيز مذكرتك الجامعية مع فريقنا المتخصص.',
     requestFree: 'اطلب التنسيق المجاني الآن',
-    baKicker: 'معاينة الفرق / BEFORE & AFTER',
+    baKicker: 'BEFORE & AFTER',
     baTitle: 'كيف نحول مسودتك إلى مستند جامعي منسّق؟',
     baIntro: 'توحيد الخطوط والهوامش والعناوين والتوثيق العلمي يرفع وضوح بحثك ويترك انطباعاً أكاديمياً ممتازاً.',
     baBeforeLabel: 'قبل التنسيق',
@@ -146,7 +119,7 @@ const copy = {
     lookup: 'عرض الحالة',
     lookingUp: 'جارٍ البحث...',
     openAccount: 'فتح حسابي لإدارة الطلب',
-    toolsBandKicker: 'أدوات مجانية للطلبة / FREE TOOLS',
+    toolsBandKicker: 'FREE TOOLS',
     toolsBandTitle: 'احسب صفحات بحثك وأنشئ مراجعك في ثوانٍ',
     toolsBandDesc: 'استخدم حاسبة الكلمات والصفحات ومولّد المراجع العلمية (APA 7 · MLA 9 · Chicago) مجاناً بدون تسجيل.',
     toolsBandBtn: 'افتح الأدوات المجانية',
@@ -159,7 +132,7 @@ const copy = {
       },
       {
         q: 'كيف أطلب خدمة تجهيز المذكرات المدفوعة؟',
-        a: 'اضغط «تجهيز مذكرة (مدفوع)»، أدخل الاسم واللقب ورقم واتساب والدرجة العلمية (ليسانس/ماستر/دكتوراه) وموضوع البحث، وسيتواصل معك فريقنا قريباً.'
+        a: 'افتح صفحة «تجهيز المذكرات»، أدخل الاسم واللقب ورقم واتساب والدرجة العلمية (ليسانس/ماستر/دكتوراه) وموضوع البحث، وسيتواصل معك فريقنا قريباً.'
       },
       {
         q: 'هل يمكنني طلب تعديل بعد استلام الملف؟',
@@ -189,81 +162,14 @@ const copy = {
     footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
     footerCopyright: '© 2026 WI9AYAH PRO · جميع الحقوق محفوظة',
     location: 'مصر · فريق أكاديمي',
-    retentionNote: 'تُحذف ملفات الطلبات والملفات المسلّمة تلقائياً بعد 48 ساعة. حسابك يبقى محفوظاً.',
-    step: 'الخطوة',
-    of: 'من',
-    upload: 'اختر ملفات أو صوراً مرجعية',
-    formats: 'PDF · DOC · DOCX · PNG · JPG · WebP (حتى 10 ميجابايت للملف · 18 ميجابايت إجمالي)',
-    paste: 'أو الصق النص هنا',
-    prefsTitle: 'تفضيلات التنسيق (اختيارية)',
-    prefsSub: 'اختيار تفضيلاتك يقلل الاستفسارات ويسرّع إنجاز ملفك بالصورة التي يطلبها أستاذك.',
-    docTypeLabel: 'نوع المستند',
-    citationLabel: 'نظام التوثيق',
-    fontLabel: 'نوع الخط المفضل',
-    spacingLabel: 'تباعد الأسطر',
-    notesLabel: 'ملاحظات أو تعليمات إضافية للفريق',
-    notesPlaceholder: 'مثال: حجم العناوين، إضافة غلاف جامعي، هوامش معينة...',
-    docTypes: {
-      university_research: 'بحث جامعي',
-      report: 'تقرير أكاديمي',
-      thesis_plan: 'خطة رسالة',
-      graduation_thesis: 'مذكرة تخرج',
-      other: 'مستند آخر'
-    },
-    citations: {
-      none: 'بدون توثيق محدد',
-      apa: 'APA 7',
-      mla: 'MLA 9',
-      chicago: 'Chicago',
-      harvard: 'Harvard'
-    },
-    fonts: {
-      default: 'خط قياسي مناسب',
-      traditional_arabic: 'Traditional Arabic',
-      amiri: 'Amiri (أميري)',
-      cairo: 'Cairo (كايرو)',
-      times_new_roman: 'Times New Roman',
-      arial: 'Arial'
-    },
-    spacings: {
-      default: 'قياسي',
-      '1.0': 'مفرد (1.0)',
-      '1.15': '1.15',
-      '1.5': '1.5 (موصى به)',
-      '2.0': 'مزدوج (2.0)'
-    },
-    service: 'الخدمة المختارة',
-    freeOption: 'تنسيق مجاني للطلبة (مجاني 100%)',
-    freeSummaryHint: 'سيُحفظ طلبك وتفضيلاتك داخل حسابك مع خط زمني وعدّاد حذف 48 ساعة.',
-    consent: 'أفهم وأوافق على أن ملفات الطلبات والملفات المسلّمة تُحذف خلال 48 ساعة.',
-    next: 'التالي',
-    back: 'السابق',
-    send: 'تأكيد وإرسال الطلب',
-    close: 'إغلاق',
-    success: 'تم استلام طلبك بنجاح',
-    code: 'رقم التتبع',
-    copy: 'نسخ الرقم',
-    copied: 'تم النسخ',
-    deliveryFree: 'يمكنك متابعة الخط الزمني واستلام الملف المنجز والتقييم أو طلب تعديل بسيط من داخل حسابك.',
-    goToAccount: 'الانتقال إلى طلباتي',
-    done: 'تم',
-    needContent: 'أرفق ملفاً أو صورة أو ألصق نصاً للمتابعة.',
     notFound: 'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الاحتفاظ (48 ساعة) لم تنتهِ.',
     inProgress: 'قيد التنفيذ',
     waitingMerge: 'في انتظار الدمج (حتى 24 ساعة)',
     completed: 'جاهز للتسليم',
     cancelled: 'ملغى',
-    addTitle: 'إضافة ملفات أو صور أو نص للدمج',
-    addNotice: 'تدخل الإضافة الجديدة فترة انتظار دمج تصل إلى 24 ساعة.',
-    addSend: 'إرسال الإضافة',
-    added: 'تم إرسال الإضافة بنجاح',
     trackCode: 'رقم التتبع',
     artLabel: 'مساحة عمل وقاية برو',
     artCaption: 'تنسيق • تتبع • دعم مباشر',
-    remove: 'إزالة',
-    processing: 'جارٍ إرسال طلبك',
-    phases: ['تجهيز الطلب', 'رفع المرفقات بأمان', 'تأكيد الاستلام'],
-    copyFail: 'تعذر النسخ. يمكنك تحديد الرقم ونسخه يدوياً.',
     additionsCount: 'الإضافات',
     deliverablesCount: 'الملفات الجاهزة',
     waitUntilLabel: 'فترة انتظار الدمج حتى',
@@ -273,27 +179,7 @@ const copy = {
     faq: 'الأسئلة الشائعة',
     privacy: 'سياسة الخصوصية',
     terms: 'الشروط والأحكام',
-    authGateNotice: 'لإرسال طلب تنسيق مجاني أو إضافة ملفات، يرجى تسجيل الدخول أو إنشاء حسابك فوراً (بدون تفعيل البريد).',
-    // Thesis Modal Copy
-    thesisKicker: 'خدمة متقدمة مدفوعة',
-    thesisTitle: 'طلب تجهيز مذكرة أو رسالة',
-    thesisSub: 'أدخل بياناتك وموضوعك وسيتواصل معك فريقنا عبر واتساب لمناقشة الخطة والمدة والسعر المناسب.',
-    thesisFirst: 'الاسم',
-    thesisLast: 'اللقب',
-    thesisWhatsapp: 'رقم واتساب (مع رمز الدولة)',
-    thesisDegree: 'الدرجة العلمية',
-    degBachelor: 'ليسانس',
-    degMaster: 'ماستر',
-    degPhd: 'دكتوراه',
-    thesisTopic: 'موضوع المذكرة أو عنوان البحث',
-    thesisTopicPlaceholder: 'مثال: أثر التحول الرقمي على جودة الخدمات الجامعية...',
-    thesisNotes: 'ملاحظات إضافية (اختياري)',
-    thesisNotesPlaceholder: 'التخصص، الجامعة، الموعد المقترح...',
-    thesisSend: 'إرسال الطلب',
-    thesisSending: 'جارٍ إرسال طلبك...',
-    thesisSuccessTitle: 'سيتم التواصل معك قريباً من قبل فريقنا',
-    thesisSuccessDesc: 'تم استلام طلب تجهيز المذكرة بنجاح. سيتواصل معك فريقنا عبر واتساب خلال أقرب وقت.',
-    thesisRefLabel: 'رقم مرجع الطلب'
+    authGateNotice: 'لإرسال طلب تنسيق مجاني أو إضافة ملفات، سجّل دخولك أو أنشئ حسابك فوراً (بدون تفعيل البريد) وسيتم نقلك تلقائياً لصفحة الطلب.'
   },
   en: {
     brand: 'Academic Formatting & Thesis Services',
@@ -350,7 +236,7 @@ const copy = {
     toolsFact: 'Free research tools',
     toolsFactDesc: 'Word counter & APA/MLA/Chicago generator',
     servicesTitle: 'Services for every academic stage',
-    servicesIntro: 'Start with free formatting today or submit a thesis preparation inquiry with our team.',
+    servicesIntro: 'Start with free formatting on a dedicated request page, or open a thesis preparation inquiry.',
     requestFree: 'Request free formatting',
     baKicker: 'BEFORE & AFTER',
     baTitle: 'From rough draft to submission-ready document',
@@ -380,7 +266,7 @@ const copy = {
     lookup: 'Check status',
     lookingUp: 'Checking...',
     openAccount: 'Open my account',
-    toolsBandKicker: 'FREE STUDENT TOOLS',
+    toolsBandKicker: 'FREE TOOLS',
     toolsBandTitle: 'Count pages & generate citations in seconds',
     toolsBandDesc: 'Use our word/page counter and APA 7 / MLA 9 / Chicago citation generator for free — zero login needed.',
     toolsBandBtn: 'Open free tools',
@@ -393,7 +279,7 @@ const copy = {
       },
       {
         q: 'How do I request paid thesis preparation?',
-        a: 'Click "Thesis prep (paid)", fill in your name, WhatsApp number, degree (Bachelor/Master/PhD), and topic — our team will contact you soon.'
+        a: 'Open the Thesis Prep page, fill in your name, WhatsApp number, degree (Bachelor/Master/PhD), and topic — our team will contact you soon.'
       },
       {
         q: 'Can I request a minor edit after delivery?',
@@ -423,81 +309,14 @@ const copy = {
     footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
     footerCopyright: '© 2026 WI9AYAH PRO · All rights reserved',
     location: 'Egypt · Academic team',
-    retentionNote: 'Request and delivered files are auto-deleted after 48 hours. Your account stays active.',
-    step: 'Step',
-    of: 'of',
-    upload: 'Choose files or reference images',
-    formats: 'PDF · DOC · DOCX · PNG · JPG · WebP (up to 10 MB/file · 18 MB total)',
-    paste: 'Or paste your text here',
-    prefsTitle: 'Formatting preferences (optional)',
-    prefsSub: 'Sharing preferences reduces back-and-forth and helps us format accurately on the first try.',
-    docTypeLabel: 'Document type',
-    citationLabel: 'Citation style',
-    fontLabel: 'Preferred font',
-    spacingLabel: 'Line spacing',
-    notesLabel: 'Extra notes or instructions',
-    notesPlaceholder: 'e.g. Heading sizes, cover page, custom margins...',
-    docTypes: {
-      university_research: 'University research',
-      report: 'Academic report',
-      thesis_plan: 'Thesis proposal',
-      graduation_thesis: 'Graduation thesis',
-      other: 'Other document'
-    },
-    citations: {
-      none: 'No specific style',
-      apa: 'APA 7',
-      mla: 'MLA 9',
-      chicago: 'Chicago',
-      harvard: 'Harvard'
-    },
-    fonts: {
-      default: 'Standard default',
-      traditional_arabic: 'Traditional Arabic',
-      amiri: 'Amiri',
-      cairo: 'Cairo',
-      times_new_roman: 'Times New Roman',
-      arial: 'Arial'
-    },
-    spacings: {
-      default: 'Default',
-      '1.0': 'Single (1.0)',
-      '1.15': '1.15',
-      '1.5': '1.5 (Recommended)',
-      '2.0': 'Double (2.0)'
-    },
-    service: 'Selected service',
-    freeOption: 'Free student formatting (100% Free)',
-    freeSummaryHint: 'Track progress with a live timeline and 48-hour deletion countdown inside your account.',
-    consent: 'I understand and agree that request and delivered files are deleted within 48 hours.',
-    next: 'Next',
-    back: 'Previous',
-    send: 'Confirm & submit',
-    close: 'Close',
-    success: 'Your request has been received',
-    code: 'Tracking number',
-    copy: 'Copy number',
-    copied: 'Copied',
-    deliveryFree: 'Follow the timeline, download finished work, and rate or request one minor edit inside your account.',
-    goToAccount: 'Go to my requests',
-    done: 'Done',
-    needContent: 'Attach a file, reference image, or paste text to continue.',
     notFound: 'No active request was found with that number. Check the code or note that 48-hour retention may have expired.',
     inProgress: 'In progress',
     waitingMerge: 'Waiting to merge (up to 24h)',
     completed: 'Ready / Delivered',
     cancelled: 'Cancelled',
-    addTitle: 'Add files, images, or text to merge',
-    addNotice: 'A new addition enters a merge waiting period of up to 24 hours.',
-    addSend: 'Submit addition',
-    added: 'Addition submitted successfully',
     trackCode: 'Tracking number',
     artLabel: 'WI9AYAH PRO Workspace',
     artCaption: 'Format · Track · Support',
-    remove: 'Remove',
-    processing: 'Submitting your request',
-    phases: ['Preparing request', 'Uploading files securely', 'Confirming receipt'],
-    copyFail: 'Copy unavailable. Select and copy the number manually.',
     additionsCount: 'Additions',
     deliverablesCount: 'Ready files',
     waitUntilLabel: 'Merge wait until',
@@ -507,26 +326,7 @@ const copy = {
     faq: 'FAQ',
     privacy: 'Privacy policy',
     terms: 'Terms',
-    authGateNotice: 'Please sign in or create an account (no email confirmation needed) before submitting a request.',
-    thesisKicker: 'Paid advanced service',
-    thesisTitle: 'Thesis & dissertation inquiry',
-    thesisSub: 'Share your topic and WhatsApp number — our team will contact you to confirm the plan, schedule, and quote.',
-    thesisFirst: 'First name',
-    thesisLast: 'Last name',
-    thesisWhatsapp: 'WhatsApp number (with country code)',
-    thesisDegree: 'Degree level',
-    degBachelor: 'Bachelor',
-    degMaster: 'Master',
-    degPhd: 'PhD',
-    thesisTopic: 'Thesis topic / working title',
-    thesisTopicPlaceholder: 'e.g. Impact of digital transformation on higher education...',
-    thesisNotes: 'Extra notes (optional)',
-    thesisNotesPlaceholder: 'Field, university, preferred timeline...',
-    thesisSend: 'Submit inquiry',
-    thesisSending: 'Submitting inquiry...',
-    thesisSuccessTitle: 'Our team will contact you soon',
-    thesisSuccessDesc: 'We received your thesis preparation inquiry. Expect a WhatsApp message from our team shortly.',
-    thesisRefLabel: 'Reference code'
+    authGateNotice: 'Please sign in or create an account (no email confirmation needed) — you will be taken straight to the request page.'
   }
 };
 
@@ -537,11 +337,9 @@ const iconPaths: Record<string, string> = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   pin: '<path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0z"/><circle cx="12" cy="10" r="2"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
-  close: '<path d="m6 6 12 12M18 6 6 18"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   shield: '<path d="M12 3 4.5 6.5v5.3c0 5 3.2 8.7 7.5 10.2 4.3-1.5 7.5-5.2 7.5-10.2V6.5z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
   chat: '<path d="M21 12a8 8 0 0 1-8 8H7l-4 3 1.2-5.1A8 8 0 1 1 21 12z"/>',
-  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.4-1.2 1-1.2 1.8"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z"/>',
@@ -583,8 +381,8 @@ function buildFooterHtml(t: typeof copy.ar): string {
       <div class="footer-dark-col">
         <h3>${t.footerServicesTitle}</h3>
         <div class="footer-dark-links">
-          <button type="button" class="footer-link-btn" data-footer-free>${t.free}</button>
-          <button type="button" class="footer-link-btn" data-footer-thesis>${t.paid}</button>
+          <a href="/request" data-nav="/request">${t.free}</a>
+          <a href="/thesis" data-nav="/thesis">${t.paid}</a>
           <a href="/tools" data-nav="/tools">${t.toolsBandBtn}</a>
           <a href="/account" data-nav="/account">${t.myAccount}</a>
         </div>
@@ -615,7 +413,7 @@ function buildFooterHtml(t: typeof copy.ar): string {
     </div>
     <div class="footer-dark-bottom">
       <div class="wrap footer-bottom-inner">
-        <span>${t.footerCopyright}</span>
+        <span class="num-latn">${t.footerCopyright}</span>
         <span class="footer-credit-dark">${t.footerCredit}</span>
         <button type="button" class="footer-lang-pill" id="footer-lang">${icon('globe')} ${language === 'ar' ? 'English' : 'العربية'}</button>
       </div>
@@ -633,8 +431,6 @@ function bindFooterEvents(scope: ParentNode) {
       navigatePath(a.dataset.nav || '/');
     });
   });
-  scope.querySelector('[data-footer-free]')?.addEventListener('click', () => void beginRequestFlow());
-  scope.querySelector('[data-footer-thesis]')?.addEventListener('click', () => openThesisModal());
   scope.querySelector('#footer-lang')?.addEventListener('click', () => {
     language = language === 'ar' ? 'en' : 'ar';
     render();
@@ -696,12 +492,14 @@ function renderHeroArt(t: typeof copy.ar) {
   </div>`;
 }
 
-type AppRoute = 'home' | 'account' | 'admin' | 'tools' | StaticPageId;
+type AppRoute = 'home' | 'account' | 'admin' | 'tools' | 'request' | 'thesis' | StaticPageId;
 
 function getRoute(): AppRoute {
   const path = location.pathname.replace(/\/+$/, '');
   if (path === '/admin' || location.hash === '#admin') return 'admin';
   if (path === '/account' || location.hash === '#account') return 'account';
+  if (path === '/request' || location.hash === '#request') return 'request';
+  if (path === '/thesis' || location.hash === '#thesis') return 'thesis';
   if (path === '/tools' || location.hash === '#tools') return 'tools';
   if (path === '/about' || location.hash === '#about') return 'about';
   if (path === '/privacy' || location.hash === '#privacy') return 'privacy';
@@ -714,14 +512,15 @@ function navigatePath(target: string) {
   clearAccountPolling();
   clearAdminPolling();
   const normalized = target.startsWith('/') ? target : `/${target}`;
-  if (location.pathname !== normalized || location.hash) {
+  const current = location.pathname + location.search;
+  if (current !== normalized || location.hash) {
     history.pushState(null, '', normalized);
   }
   render();
   window.scrollTo(0, 0);
 }
 
-function navigate(route: 'home' | 'account' | 'admin' | 'tools') {
+function navigate(route: 'home' | 'account' | 'admin' | 'tools' | 'request' | 'thesis') {
   navigatePath(route === 'home' ? '/' : `/${route}`);
 }
 
@@ -758,6 +557,16 @@ function updateSeoMeta(route: AppRoute) {
         ? 'خدمة تنسيق مجاني للأبحاث والملفات الأكاديمية مع صور مرجعية، أدوات توثيق مجانية APA/MLA/Chicago، وتجهيز مذكرات الليسانس والماستر والدكتوراه.'
         : 'Free student document formatting with reference images, free APA/MLA/Chicago citation tools, and Bachelor/Master/PhD thesis preparation.',
       path: '/'
+    },
+    request: {
+      title: ar ? 'طلب تنسيق مجاني | WI9AYAH PRO' : 'Free Formatting Request | WI9AYAH PRO',
+      desc: ar ? 'أرسل ملفاتك أو نصك واختر تفضيلات التنسيق والتوثيق لتستلم عملك المنسق خلال 24 ساعة.' : 'Upload files or pasted text and select formatting preferences for free formatting within 24 hours.',
+      path: '/request'
+    },
+    thesis: {
+      title: ar ? 'طلب تجهيز مذكرة أو رسالة | WI9AYAH PRO' : 'Thesis Preparation Request | WI9AYAH PRO',
+      desc: ar ? 'اطلب خدمة تجهيز مذكرات الليسانس أو الماستر أو الدكتوراه عبر فريق أكاديمي متخصص.' : 'Request Bachelor, Master, or PhD thesis preparation with our specialist academic team.',
+      path: '/thesis'
     },
     tools: {
       title: ar ? 'الأدوات الأكاديمية المجانية | WI9AYAH PRO' : 'Free Academic Tools | WI9AYAH PRO',
@@ -806,79 +615,27 @@ function updateSeoMeta(route: AppRoute) {
   if (canonical) canonical.href = `https://www.wi9ayah.pro${info.path}`;
 }
 
-function formatDateTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(language === 'ar' ? 'ar-EG' : 'en-GB', {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    });
-  } catch {
-    return iso;
-  }
-}
-
-async function syncSessionToken() {
+async function syncSessionToken(): Promise<string> {
   if (!supabase) {
     currentAccessToken = '';
-    return;
+    return '';
   }
   const { data } = await supabase.auth.getSession();
   currentAccessToken = data?.session?.access_token || '';
+  return currentAccessToken;
 }
 
-function ensureDialogMounted(id = 'wizard', label = ''): HTMLDialogElement {
-  let dialog = document.querySelector<HTMLDialogElement>(`#${id}`);
-  if (!dialog) {
-    dialog = document.createElement('dialog');
-    dialog.id = id;
-    if (label) dialog.setAttribute('aria-label', label);
-    document.body.append(dialog);
-  }
-  return dialog;
-}
-
-async function beginRequestFlow() {
+async function goToFreeRequestPage(addCode = '') {
   await syncSessionToken();
+  const target = addCode ? `/request?add=${encodeURIComponent(addCode)}` : '/request';
   if (!currentAccessToken) {
     pendingAuthNotice = copy[language].authGateNotice;
+    pendingReturnPath = target;
     pendingAccountTab = 'requests';
     navigate('account');
     return;
   }
-  mode = 'request';
-  step = 0;
-  draft = {
-    text: '',
-    website: '',
-    files: [],
-    prefs: {
-      docType: 'university_research',
-      citationStyle: 'none',
-      fontChoice: 'default',
-      lineSpacing: 'default',
-      formattingNotes: ''
-    }
-  };
-  openWizard();
-}
-
-async function beginAdditionFlow(code: string) {
-  await syncSessionToken();
-  if (!currentAccessToken) {
-    pendingAuthNotice = copy[language].authGateNotice;
-    navigate('account');
-    return;
-  }
-  activeTrackingCode = code;
-  mode = 'addition';
-  step = 0;
-  draft = {
-    text: '',
-    website: '',
-    files: [],
-    prefs: draft.prefs
-  };
-  openWizard();
+  navigatePath(target);
 }
 
 function mountAppBottomNav(active: 'home' | 'services' | 'track' | 'account' | 'none') {
@@ -888,7 +645,7 @@ function mountAppBottomNav(active: 'home' | 'services' | 'track' | 'account' | '
     isLoggedIn: Boolean(currentAccessToken),
     onHome: () => navigate('home'),
     onServices: () => scrollToSection('services'),
-    onNewRequest: () => void beginRequestFlow(),
+    onNewRequest: () => void goToFreeRequestPage(),
     onTrack: () => scrollToSection('track'),
     onAccount: () => navigate('account')
   });
@@ -917,6 +674,65 @@ function render() {
     return;
   }
 
+  if (route === 'request') {
+    clearAccountPolling();
+    clearAdminPolling();
+    const params = new URLSearchParams(location.search);
+    const addCode = (params.get('add') || '').trim().toUpperCase();
+    const validAddCode = /^WIQ-[A-Z0-9]{6}$/.test(addCode) ? addCode : '';
+
+    if (!currentAccessToken) {
+      pendingAuthNotice = t.authGateNotice;
+      pendingReturnPath = validAddCode ? `/request?add=${encodeURIComponent(validAddCode)}` : '/request';
+      history.replaceState(null, '', '/account');
+      render();
+      return;
+    }
+
+    mountAppBottomNav('none');
+    renderRequestPage({
+      root: document.querySelector<HTMLElement>('#app')!,
+      lang: language,
+      logo,
+      footerHtml: buildFooterHtml(t),
+      accessToken: currentAccessToken,
+      additionCode: validAddCode || undefined,
+      onToggleLanguage: () => {
+        language = language === 'ar' ? 'en' : 'ar';
+        render();
+      },
+      onNavigate: (p) => navigatePath(p),
+      onBindFooter: (scope) => bindFooterEvents(scope),
+      onRefreshToken: syncSessionToken,
+      onRequireAuth: (ret) => {
+        pendingAuthNotice = t.authGateNotice;
+        pendingReturnPath = ret;
+        navigate('account');
+      }
+    });
+    return;
+  }
+
+  if (route === 'thesis') {
+    clearAccountPolling();
+    clearAdminPolling();
+    mountAppBottomNav('none');
+    renderThesisPage({
+      root: document.querySelector<HTMLElement>('#app')!,
+      lang: language,
+      logo,
+      footerHtml: buildFooterHtml(t),
+      accessToken: currentAccessToken || undefined,
+      onToggleLanguage: () => {
+        language = language === 'ar' ? 'en' : 'ar';
+        render();
+      },
+      onNavigate: (p) => navigatePath(p),
+      onBindFooter: (scope) => bindFooterEvents(scope)
+    });
+    return;
+  }
+
   if (route === 'account') {
     clearAdminPolling();
     const notice = pendingAuthNotice;
@@ -935,10 +751,17 @@ function render() {
         render();
       },
       onGoHome: () => navigate('home'),
-      onOpenNewRequest: () => void beginRequestFlow(),
-      onOpenAddition: (code) => void beginAdditionFlow(code),
-      onOpenThesis: () => openThesisModal(),
-      onAuthChanged: () => void syncSessionToken()
+      onOpenNewRequest: () => void goToFreeRequestPage(),
+      onOpenAddition: (code) => void goToFreeRequestPage(code),
+      onOpenThesis: () => navigate('thesis'),
+      onAuthChanged: async () => {
+        await syncSessionToken();
+        if (currentAccessToken && pendingReturnPath) {
+          const dest = pendingReturnPath;
+          pendingReturnPath = '';
+          navigatePath(dest);
+        }
+      }
     });
     return;
   }
@@ -958,8 +781,8 @@ function render() {
         render();
       },
       onNavigate: (p) => navigatePath(p),
-      onStartFree: () => void beginRequestFlow(),
-      onOpenThesis: () => openThesisModal(),
+      onStartFree: () => void goToFreeRequestPage(),
+      onOpenThesis: () => navigate('thesis'),
       onBindFooter: (scope) => bindFooterEvents(scope)
     });
     return;
@@ -1131,7 +954,7 @@ function render() {
               <div class="clean-rule"></div>
               <h4>${t.baAfterTitle}</h4>
               <p>${t.baAfterBody} <em>${t.baAfterRef}</em></p>
-              <div class="clean-foot"><span>${t.baAfterFooter}</span><span class="clean-check">${icon('check')}</span></div>
+              <div class="clean-foot"><span class="num-latn">${t.baAfterFooter}</span><span class="clean-check">${icon('check')}</span></div>
             </div>
           </article>
         </div>
@@ -1154,7 +977,7 @@ function render() {
                 ([a, b, ic], i) => `
               <article class="step-card">
                 <div class="step-head">
-                  <span class="step-num">0${i + 1}</span>
+                  <span class="step-num num-latn">0${i + 1}</span>
                   <span class="step-ico">${icon(ic)}</span>
                 </div>
                 <h3>${a}</h3>
@@ -1175,7 +998,7 @@ function render() {
           </div>
           <form id="track-form" class="track-form-box">
             <div class="track-input">
-              <input id="track-id" placeholder="${t.trackPlaceholder}" aria-label="${t.trackCode}" dir="ltr" maxlength="12" autocapitalize="characters" autocomplete="off" required/>
+              <input id="track-id" class="num-latn" placeholder="${t.trackPlaceholder}" aria-label="${t.trackCode}" dir="ltr" maxlength="12" autocapitalize="characters" autocomplete="off" required/>
               <button class="primary track-btn" id="track-submit" type="submit">${icon('search')} ${t.lookup}</button>
             </div>
             <div id="track-result" aria-live="polite"></div>
@@ -1238,12 +1061,12 @@ function render() {
     render();
   });
   document.querySelector('#header-account')!.addEventListener('click', () => navigate('account'));
-  document.querySelector('#hero-thesis-btn')!.addEventListener('click', () => openThesisModal());
-  document.querySelector('#card-thesis-btn')!.addEventListener('click', () => openThesisModal());
-  document.querySelector('#cta-thesis-btn')!.addEventListener('click', () => openThesisModal());
+  document.querySelector('#hero-thesis-btn')!.addEventListener('click', () => navigate('thesis'));
+  document.querySelector('#card-thesis-btn')!.addEventListener('click', () => navigate('thesis'));
+  document.querySelector('#cta-thesis-btn')!.addEventListener('click', () => navigate('thesis'));
   document.querySelector('#cta-band-btn')!.addEventListener('click', () => navigate('account'));
   document.querySelector('#home-tools-btn')!.addEventListener('click', () => navigate('tools'));
-  document.querySelector('#qa-thesis')!.addEventListener('click', () => openThesisModal());
+  document.querySelector('#qa-thesis')!.addEventListener('click', () => navigate('thesis'));
   document.querySelector('#qa-tools')!.addEventListener('click', () => navigate('tools'));
   document.querySelector('#qa-track')!.addEventListener('click', () => scrollToSection('track'));
   document.querySelector('#qa-support')!.addEventListener('click', () => {
@@ -1251,7 +1074,7 @@ function render() {
     navigate('account');
   });
   document.querySelectorAll<HTMLButtonElement>('[data-start]').forEach(b =>
-    b.addEventListener('click', () => void beginRequestFlow())
+    b.addEventListener('click', () => void goToFreeRequestPage())
   );
 
   document.querySelector('#pwa-install-now')?.addEventListener('click', async () => {
@@ -1313,23 +1136,23 @@ function render() {
               : t.inProgress;
       const codeSpan = document.createElement('span');
       codeSpan.dir = 'ltr';
-      codeSpan.className = 'req-code-sm';
+      codeSpan.className = 'req-code-sm num-latn';
       codeSpan.textContent = res.code;
       top.append(statusBadge, codeSpan);
 
       const meta = document.createElement('div');
-      meta.className = 'result-meta';
+      meta.className = 'result-meta num-latn';
       const counts = document.createElement('small');
       counts.textContent = `${t.filesCount}: ${res.filesCount ?? 0} · ${t.additionsCount}: ${res.additionsCount ?? 0} · ${t.deliverablesCount}: ${res.deliverablesCount ?? 0}`;
       meta.append(counts);
       if (res.activeWaitUntil) {
         const waitEl = document.createElement('small');
-        waitEl.textContent = `${t.waitUntilLabel}: ${formatDateTime(res.activeWaitUntil)}`;
+        waitEl.textContent = `${t.waitUntilLabel}: ${formatDateTimeLatn(res.activeWaitUntil, language)}`;
         meta.append(waitEl);
       }
       if (res.expiresAt) {
         const expEl = document.createElement('small');
-        expEl.textContent = `${t.expiresLabel}: ${formatDateTime(res.expiresAt)}`;
+        expEl.textContent = `${t.expiresLabel}: ${formatDateTimeLatn(res.expiresAt, language)}`;
         meta.append(expEl);
       }
 
@@ -1351,465 +1174,6 @@ function render() {
       trackBtn.disabled = false;
       trackBtn.innerHTML = `${icon('search')} ${t.lookup}`;
     }
-  });
-}
-
-// --- Paid Thesis Preparation Modal ---
-function openThesisModal() {
-  const t = copy[language];
-  const dialog = ensureDialogMounted('thesis-dialog', t.thesisTitle);
-  const selectedDegree: { value: ThesisDegree } = { value: 'master' };
-  let busy = false;
-
-  const drawForm = (initialErr = '') => {
-    dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
-      <div class="dialog-inner thesis-dialog-inner">
-        <div class="dialog-top">
-          <span class="kicker">${t.thesisKicker}</span>
-          <button class="icon-button" id="th-close" type="button" aria-label="${t.close}">${icon('close')}</button>
-        </div>
-        <h2>${t.thesisTitle}</h2>
-        <p class="dialog-subtitle">${t.thesisSub}</p>
-        <form id="thesis-form" class="thesis-form" novalidate>
-          <div class="form-two-col">
-            <label>${t.thesisFirst}<input id="th-first" type="text" required maxlength="100" autocomplete="given-name" /></label>
-            <label>${t.thesisLast}<input id="th-last" type="text" required maxlength="100" autocomplete="family-name" /></label>
-          </div>
-          <label>${t.thesisWhatsapp}
-            <input id="th-wa" type="tel" required dir="ltr" maxlength="32" placeholder="+20 100 123 4567" autocomplete="tel" />
-          </label>
-          <fieldset class="degree-fieldset">
-            <legend>${t.thesisDegree}</legend>
-            <div class="degree-pills">
-              <button type="button" class="degree-pill" data-deg="bachelor">${t.degBachelor}</button>
-              <button type="button" class="degree-pill is-active" data-deg="master">${t.degMaster}</button>
-              <button type="button" class="degree-pill" data-deg="phd">${t.degPhd}</button>
-            </div>
-          </fieldset>
-          <label>${t.thesisTopic}
-            <input id="th-topic" type="text" required minlength="3" maxlength="500" placeholder="${t.thesisTopicPlaceholder}" />
-          </label>
-          <label>${t.thesisNotes}
-            <textarea id="th-notes" rows="3" maxlength="2000" placeholder="${t.thesisNotesPlaceholder}"></textarea>
-          </label>
-          <input class="hp-field" id="th-web" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />
-          <p id="th-error" class="error" role="alert"></p>
-          <div class="dialog-actions">
-            <button type="button" class="secondary" id="th-cancel">${t.close}</button>
-            <button type="submit" class="thesis-cta-btn" id="th-submit">${t.thesisSend} ${icon('arrow')}</button>
-          </div>
-        </form>
-      </div>`;
-
-    const errEl = dialog.querySelector<HTMLElement>('#th-error')!;
-    if (initialErr) errEl.textContent = initialErr;
-
-    dialog.querySelector('#th-close')!.addEventListener('click', () => { if (!busy) dialog.close(); });
-    dialog.querySelector('#th-cancel')!.addEventListener('click', () => { if (!busy) dialog.close(); });
-
-    dialog.querySelectorAll<HTMLButtonElement>('[data-deg]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        selectedDegree.value = (btn.dataset.deg as ThesisDegree) || 'master';
-        dialog.querySelectorAll('[data-deg]').forEach(b => b.classList.toggle('is-active', b === btn));
-      });
-    });
-
-    dialog.querySelector('#thesis-form')!.addEventListener('submit', async e => {
-      e.preventDefault();
-      if (busy) return;
-      errEl.textContent = '';
-
-      const first = dialog.querySelector<HTMLInputElement>('#th-first')!.value.trim();
-      const last = dialog.querySelector<HTMLInputElement>('#th-last')!.value.trim();
-      const whatsapp = dialog.querySelector<HTMLInputElement>('#th-wa')!.value.trim();
-      const topic = dialog.querySelector<HTMLInputElement>('#th-topic')!.value.trim();
-      const notes = dialog.querySelector<HTMLTextAreaElement>('#th-notes')!.value.trim();
-      const website = dialog.querySelector<HTMLInputElement>('#th-web')!.value;
-
-      if (!first || !last) {
-        errEl.textContent = getApiErrorMessage('missing_name', language);
-        return;
-      }
-      if (whatsapp.replace(/\D/g, '').length < 7) {
-        errEl.textContent = getApiErrorMessage('invalid_whatsapp', language);
-        return;
-      }
-      if (topic.length < 3) {
-        errEl.textContent = getApiErrorMessage('invalid_topic', language);
-        return;
-      }
-
-      const submitBtn = dialog.querySelector<HTMLButtonElement>('#th-submit')!;
-      busy = true;
-      submitBtn.disabled = true;
-      submitBtn.textContent = t.thesisSending;
-
-      try {
-        await syncSessionToken();
-        const res = await submitThesisInquiry(
-          { first, last, whatsapp, degree: selectedDegree.value, topic, notes, lang: language, website },
-          currentAccessToken || null
-        );
-        drawThesisSuccess(res.code);
-      } catch (err) {
-        const code = err instanceof ApiError ? err.code : 'service_error';
-        errEl.textContent = getApiErrorMessage(code, language);
-      } finally {
-        busy = false;
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = `${t.thesisSend} ${icon('arrow')}`;
-      }
-    });
-  };
-
-  const drawThesisSuccess = (refCode: string) => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
-      <div class="dialog-inner thesis-success${reduced ? ' reduced' : ''}">
-        <div class="thesis-check-stage" aria-hidden="true">
-          <span class="thesis-pulse-ring"></span>
-          <svg class="thesis-check-svg" viewBox="0 0 80 80" fill="none">
-            <circle class="thesis-circle" cx="40" cy="40" r="35" stroke="#17665c" stroke-width="4" stroke-linecap="round"/>
-            <path class="thesis-tick" d="M24 41.5 34.5 52 57 29" stroke="#17665c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </div>
-        <h2>${t.thesisSuccessTitle}</h2>
-        <p class="thesis-success-desc">${t.thesisSuccessDesc}</p>
-        <div class="thesis-ref-box">
-          <small>${t.thesisRefLabel}</small>
-          <div class="code-box">
-            <strong id="th-ref-code" dir="ltr"></strong>
-            <button type="button" class="secondary small" id="th-copy">${t.copy}</button>
-          </div>
-          <span id="th-copy-status" class="copy-status" aria-live="polite"></span>
-        </div>
-        <button type="button" class="primary full-btn" id="th-done">${t.done}</button>
-      </div>`;
-    dialog.querySelector('#th-ref-code')!.textContent = refCode;
-    dialog.querySelector('#th-done')!.addEventListener('click', () => dialog.close());
-    dialog.querySelector('#th-copy')!.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(refCode);
-        dialog.querySelector('#th-copy-status')!.textContent = t.copied;
-      } catch {
-        dialog.querySelector('#th-copy-status')!.textContent = t.copyFail;
-      }
-    });
-  };
-
-  drawForm();
-  if (!dialog.open) dialog.showModal();
-}
-
-// --- Free Request / Addition Wizard ---
-function openWizard() {
-  const dialog = ensureDialogMounted('wizard', copy[language].start);
-  drawWizard();
-  if (!dialog.open) dialog.showModal();
-}
-
-function drawWizard(initialError = '') {
-  const t = copy[language];
-  const dialog = ensureDialogMounted('wizard', t.start);
-  const total = mode === 'addition' ? 1 : 3;
-  let body = '';
-
-  if (mode === 'addition' || step === 0) {
-    body = `<label class="upload">${icon('file')} <strong>${t.upload}</strong><small>${t.formats}</small><input id="files" type="file" multiple accept="${ALLOWED_FILE_ACCEPT}"/></label>
-      <div id="file-list" class="file-list"></div>
-      <label>${t.paste}<textarea id="text" rows="5" maxlength="50000"></textarea></label>`;
-  } else if (step === 1) {
-    body = `<div class="prefs-head"><strong>${t.prefsTitle}</strong><small>${t.prefsSub}</small></div>
-      <div class="prefs-grid">
-        <label>${t.docTypeLabel}
-          <select id="pref-doc-type">
-            ${(Object.entries(t.docTypes) as [DocType, string][])
-              .map(([v, l]) => `<option value="${v}"${draft.prefs.docType === v ? ' selected' : ''}>${l}</option>`)
-              .join('')}
-          </select>
-        </label>
-        <label>${t.citationLabel}
-          <select id="pref-citation">
-            ${(Object.entries(t.citations) as [CitationStyle, string][])
-              .map(([v, l]) => `<option value="${v}"${draft.prefs.citationStyle === v ? ' selected' : ''}>${l}</option>`)
-              .join('')}
-          </select>
-        </label>
-        <label>${t.fontLabel}
-          <select id="pref-font">
-            ${(Object.entries(t.fonts) as [FontChoice, string][])
-              .map(([v, l]) => `<option value="${v}"${draft.prefs.fontChoice === v ? ' selected' : ''}>${l}</option>`)
-              .join('')}
-          </select>
-        </label>
-        <label>${t.spacingLabel}
-          <select id="pref-spacing">
-            ${(Object.entries(t.spacings) as [LineSpacing, string][])
-              .map(([v, l]) => `<option value="${v}"${draft.prefs.lineSpacing === v ? ' selected' : ''}>${l}</option>`)
-              .join('')}
-          </select>
-        </label>
-      </div>
-      <label>${t.notesLabel}<textarea id="pref-notes" rows="3" maxlength="2000" placeholder="${t.notesPlaceholder}"></textarea></label>`;
-  } else {
-    body = `<div class="service-fixed-note">
-        <strong>${t.freeOption}</strong>
-        <small>${t.freeSummaryHint}</small>
-        <div class="pref-chips-summary">
-          <span class="pref-chip">${t.docTypes[draft.prefs.docType]}</span>
-          ${draft.prefs.citationStyle !== 'none' ? `<span class="pref-chip">${t.citations[draft.prefs.citationStyle]}</span>` : ''}
-          ${draft.prefs.fontChoice !== 'default' ? `<span class="pref-chip">${t.fonts[draft.prefs.fontChoice]}</span>` : ''}
-          ${draft.prefs.lineSpacing !== 'default' ? `<span class="pref-chip">${t.spacings[draft.prefs.lineSpacing]}</span>` : ''}
-        </div>
-      </div>
-      <label class="check"><input id="consent" type="checkbox" required/><span>${t.consent}</span></label>
-      <input class="hp-field" id="website" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />`;
-  }
-
-  dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner"><div class="dialog-top"><span class="kicker">WI9AYAH PRO</span><button class="icon-button" id="close" type="button" aria-label="${t.close}">${icon('close')}</button></div>
-    <h2>${mode === 'addition' ? t.addTitle : t.start}</h2>
-    ${mode === 'request'
-      ? `<div class="progress-label">${t.step} ${step + 1} ${t.of} ${total}</div><div class="progress">${Array.from({ length: total }, (_, i) => `<span class="${i <= step ? 'filled' : ''}"></span>`).join('')}</div>`
-      : `<p class="dialog-subtitle">${t.addNotice}</p>`}
-    <form id="wizard-form" novalidate>${body}<p id="error" class="error" role="alert"></p><div class="dialog-actions">
-    ${step > 0 && mode === 'request' ? `<button type="button" class="secondary" id="back">${t.back}</button>` : ''}
-    <button class="primary" type="submit">${mode === 'addition' ? t.addSend : step === total - 1 ? t.send : t.next} ${icon('arrow')}</button></div></form>
-    <p class="demo-note">${t.retentionNote}</p></div>`;
-
-  const errorEl = dialog.querySelector<HTMLElement>('#error')!;
-  if (initialError) errorEl.textContent = initialError;
-
-  for (const field of ['text', 'website'] as const) {
-    const input = dialog.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${field}`);
-    if (input) {
-      input.value = draft[field];
-      input.addEventListener('input', () => {
-        draft[field] = input.value;
-      });
-    }
-  }
-
-  // Bind formatting preference inputs on step 1
-  const docTypeEl = dialog.querySelector<HTMLSelectElement>('#pref-doc-type');
-  const citEl = dialog.querySelector<HTMLSelectElement>('#pref-citation');
-  const fontEl = dialog.querySelector<HTMLSelectElement>('#pref-font');
-  const spaceEl = dialog.querySelector<HTMLSelectElement>('#pref-spacing');
-  const notesEl = dialog.querySelector<HTMLTextAreaElement>('#pref-notes');
-  if (docTypeEl) docTypeEl.addEventListener('change', () => { draft.prefs.docType = docTypeEl.value as DocType; });
-  if (citEl) citEl.addEventListener('change', () => { draft.prefs.citationStyle = citEl.value as CitationStyle; });
-  if (fontEl) fontEl.addEventListener('change', () => { draft.prefs.fontChoice = fontEl.value as FontChoice; });
-  if (spaceEl) spaceEl.addEventListener('change', () => { draft.prefs.lineSpacing = spaceEl.value as LineSpacing; });
-  if (notesEl) {
-    notesEl.value = draft.prefs.formattingNotes;
-    notesEl.addEventListener('input', () => { draft.prefs.formattingNotes = notesEl.value; });
-  }
-
-  const filesInput = dialog.querySelector<HTMLInputElement>('#files');
-  function showFiles() {
-    const list = dialog.querySelector<HTMLElement>('#file-list');
-    if (!list) return;
-    list.replaceChildren();
-    draft.files.forEach((file, idx) => {
-      const chip = document.createElement('div');
-      chip.className = 'file-chip';
-      const label = document.createElement('span');
-      const kind = isImageFile({ name: file.name, contentType: file.type }) ? 'IMG · ' : '';
-      label.textContent = `${kind}${file.name} (${formatBytes(file.size)})`;
-      const removeBtn = document.createElement('button');
-      removeBtn.type = 'button';
-      removeBtn.className = 'chip-remove';
-      removeBtn.setAttribute('aria-label', `${t.remove} ${file.name}`);
-      removeBtn.textContent = '×';
-      removeBtn.addEventListener('click', () => {
-        draft.files.splice(idx, 1);
-        errorEl.textContent = '';
-        showFiles();
-      });
-      chip.append(label, removeBtn);
-      list.append(chip);
-    });
-  }
-
-  if (filesInput) {
-    showFiles();
-    filesInput.addEventListener('change', () => {
-      const picked = Array.from(filesInput.files || []);
-      const combined = [...draft.files, ...picked];
-      const fileError = validateSelectedFiles(combined, language);
-      if (fileError) errorEl.textContent = fileError;
-      else {
-        errorEl.textContent = '';
-        draft.files = combined;
-      }
-      filesInput.value = '';
-      showFiles();
-    });
-  }
-
-  dialog.querySelector('#close')!.addEventListener('click', () => {
-    if (!submitting) dialog.close();
-  });
-  dialog.querySelector('#back')?.addEventListener('click', () => {
-    if (!submitting) {
-      step--;
-      drawWizard();
-    }
-  });
-
-  dialog.querySelector('#wizard-form')!.addEventListener('submit', async e => {
-    e.preventDefault();
-    if (submitting) return;
-    errorEl.textContent = '';
-
-    if (mode === 'addition' || step === 0) {
-      if (!draft.files.length && !draft.text.trim()) {
-        errorEl.textContent = t.needContent;
-        return;
-      }
-      const fileError = validateSelectedFiles(draft.files, language);
-      if (fileError) {
-        errorEl.textContent = fileError;
-        return;
-      }
-      if (mode === 'request') {
-        step++;
-        drawWizard();
-        return;
-      }
-    }
-
-    if (mode === 'request' && step === 1) {
-      step++;
-      drawWizard();
-      return;
-    }
-
-    if (mode === 'request' && step === 2) {
-      const consentEl = dialog.querySelector<HTMLInputElement>('#consent');
-      if (!consentEl?.checked) {
-        errorEl.textContent = getApiErrorMessage('consent_required', language);
-        return;
-      }
-    }
-
-    await syncSessionToken();
-    if (!currentAccessToken) {
-      dialog.close();
-      pendingAuthNotice = t.authGateNotice;
-      navigate('account');
-      return;
-    }
-
-    submitting = true;
-    const setPhase = renderProcessing();
-
-    try {
-      if (mode === 'addition') {
-        const res = await submitAdditionFlow(
-          currentAccessToken,
-          { code: activeTrackingCode, text: draft.text.trim(), website: draft.website, files: draft.files },
-          setPhase
-        );
-        showAdditionSuccess(res);
-      } else {
-        const res = await submitRequestFlow(
-          currentAccessToken,
-          {
-            text: draft.text.trim(),
-            consent: true,
-            lang: language,
-            website: draft.website,
-            files: draft.files,
-            prefs: draft.prefs as FormattingPrefs
-          },
-          setPhase
-        );
-        showSuccess(res);
-      }
-    } catch (err) {
-      const code = err instanceof ApiError ? err.code : 'service_error';
-      const file = err instanceof ApiError ? err.file : undefined;
-      drawWizard(getApiErrorMessage(code, language, file));
-    } finally {
-      submitting = false;
-    }
-  });
-}
-
-function renderProcessing(): (phaseIndex: 0 | 1 | 2) => void {
-  const t = copy[language];
-  const dialog = ensureDialogMounted('wizard', t.start);
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner processing${reduced ? ' reduced' : ''}">
-    <div class="processing-art" aria-hidden="true"><span class="processing-orbit"></span>
-      <span class="processing-paper">${icon('file')}</span><span class="processing-spark">✦</span></div>
-    <div role="status" aria-live="polite"><h2>${t.processing}</h2><p id="processing-phase">${t.phases[0]}</p></div>
-    <div class="processing-track" aria-hidden="true"><span id="processing-bar"></span></div>
-    <div class="processing-dots" aria-hidden="true"><i class="current"></i><i></i><i></i></div>
-  </div>`;
-
-  return (phaseIndex: 0 | 1 | 2) => {
-    const label = dialog.querySelector('#processing-phase');
-    if (label) label.textContent = t.phases[phaseIndex];
-    dialog.querySelectorAll('.processing-dots i').forEach((dot, i) => dot.classList.toggle('current', i <= phaseIndex));
-    const bar = dialog.querySelector<HTMLElement>('#processing-bar');
-    if (bar) bar.style.width = `${phaseIndex === 0 ? 30 : phaseIndex === 1 ? 68 : 96}%`;
-  };
-}
-
-function showSuccess(res: SubmitResult) {
-  const t = copy[language];
-  const dialog = ensureDialogMounted('wizard', t.start);
-  dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner">
-    <span class="success-icon">${icon('check')}</span>
-    <h2>${t.success}</h2>
-    <p>${t.code}</p>
-    <div class="code-box"><strong id="success-code" dir="ltr"></strong><button class="secondary" id="copy" type="button">${t.copy}</button></div>
-    <p>${t.deliveryFree}</p>
-    <p class="demo-note">${t.expiresLabel}: <span id="success-expiry"></span></p>
-    <p id="copy-status" aria-live="polite"></p>
-    <div class="dialog-actions">
-      <button class="secondary" id="done" type="button">${t.done}</button>
-      <button class="primary" id="go-account" type="button">${t.goToAccount}</button>
-    </div>
-  </div>`;
-  dialog.querySelector('#success-code')!.textContent = res.code;
-  dialog.querySelector('#success-expiry')!.textContent = formatDateTime(res.expiresAt);
-  dialog.querySelector('#done')!.addEventListener('click', () => {
-    dialog.close();
-    if (getRoute() === 'account') render();
-  });
-  dialog.querySelector('#go-account')!.addEventListener('click', () => {
-    dialog.close();
-    pendingAccountTab = 'requests';
-    navigate('account');
-  });
-  dialog.querySelector('#copy')!.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(res.code);
-      dialog.querySelector('#copy-status')!.textContent = t.copied;
-    } catch {
-      dialog.querySelector('#copy-status')!.textContent = t.copyFail;
-    }
-  });
-}
-
-function showAdditionSuccess(res: SubmitResult) {
-  const t = copy[language];
-  const dialog = ensureDialogMounted('wizard', t.start);
-  dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><div class="dialog-inner">
-    <span class="success-icon">${icon('check')}</span>
-    <h2>${t.added}</h2>
-    <p>${t.addNotice}</p>
-    <p class="demo-note" id="add-wait"></p>
-    <button class="primary" id="done" type="button">${t.done}</button>
-  </div>`;
-  if (res.waitUntil) {
-    dialog.querySelector('#add-wait')!.textContent = `${t.waitUntilLabel}: ${formatDateTime(res.waitUntil)}`;
-  }
-  dialog.querySelector('#done')!.addEventListener('click', () => {
-    dialog.close();
-    if (getRoute() === 'account') render();
   });
 }
 

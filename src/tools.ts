@@ -350,10 +350,10 @@ export function renderToolsPage(opts: {
     const wpp = Math.max(100, Number(densityEl.value) || 250);
     const pages = words ? (words / wpp).toFixed(words < wpp ? 1 : 1) : '0';
     const readMin = words ? Math.max(1, Math.ceil(words / 200)) : 0;
-    root.querySelector('#tl-words')!.textContent = words.toLocaleString(ar ? 'ar-EG' : 'en-US');
-    root.querySelector('#tl-chars-with')!.textContent = charsWith.toLocaleString(ar ? 'ar-EG' : 'en-US');
-    root.querySelector('#tl-chars-no')!.textContent = charsNo.toLocaleString(ar ? 'ar-EG' : 'en-US');
-    root.querySelector('#tl-paras')!.textContent = paras.toLocaleString(ar ? 'ar-EG' : 'en-US');
+    root.querySelector('#tl-words')!.textContent = words.toLocaleString('en-US');
+    root.querySelector('#tl-chars-with')!.textContent = charsWith.toLocaleString('en-US');
+    root.querySelector('#tl-chars-no')!.textContent = charsNo.toLocaleString('en-US');
+    root.querySelector('#tl-paras')!.textContent = paras.toLocaleString('en-US');
     root.querySelector('#tl-pages')!.textContent = String(pages);
     root.querySelector('#tl-read')!.textContent = String(readMin);
   };
