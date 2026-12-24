@@ -101,21 +101,37 @@ export function formatCountdown(expiresAt: string, lang: Language): { label: str
   const diff = Date.parse(expiresAt) - Date.now();
   const ar = lang === 'ar';
   if (!Number.isFinite(diff) || diff <= 0) {
-    return { label: ar ? 'انتهت مدة الاحتفاظ (48 ساعة)' : '48h retention ended', level: 'expired' };
+    return { label: ar ? 'انتهت مدة الحفظ (سنة)' : '1-year storage ended', level: 'expired' };
   }
-  const totalMinutes = Math.ceil(diff / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  const label = ar
-    ? hours > 0
-      ? `يُحذف بعد ${hours} س و${mins} د`
-      : `يُحذف بعد ${mins} دقيقة`
-    : hours > 0
-      ? `Deletes in ${hours}h ${mins}m`
-      : `Deletes in ${mins}m`;
-  if (diff <= 3_600_000) return { label, level: 'urgent' };
-  if (diff <= 6 * 3_600_000) return { label, level: 'warn' };
-  return { label, level: 'ok' };
+  const days = Math.ceil(diff / (24 * 3_600_000));
+  if (days >= 2) {
+    const label = ar ? `محفوظ ${days} يوماً` : `Stored ${days}d`;
+    return { label, level: days <= 14 ? 'warn' : 'ok' };
+  }
+  const hours = Math.max(1, Math.ceil(diff / 3_600_000));
+  return {
+    label: ar ? `متبقٍ ${hours} ساعة` : `${hours}h left`,
+    level: hours <= 6 ? 'urgent' : 'warn'
+  };
+}
+
+export interface PublicReviewDTO {
+  name: string;
+  rating: number;
+  comment: string;
+  docType: string;
+  ratedAt: string | null;
+}
+
+export async function fetchPublicReviews(): Promise<PublicReviewDTO[]> {
+  try {
+    const res = await fetch('/api/thesis?action=reviews');
+    if (!res.ok) return [];
+    const data = (await res.json()) as { reviews?: PublicReviewDTO[] };
+    return Array.isArray(data.reviews) ? data.reviews : [];
+  } catch {
+    return [];
+  }
 }
 export const MAX_FILES = 10;
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file
@@ -504,8 +520,8 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
       'Password must be at least 8 characters long.'
     ],
     terms_required: [
-      'يجب الموافقة على الشروط وسياسة حذف ملفات الطلبات خلال 48 ساعة.',
-      'You must agree to the terms and 48-hour file deletion policy.'
+      'يجب الموافقة على الشروط وسياسة حفظ الملفات لمدة سنة كاملة.',
+      'You must agree to the terms and 1-year file storage policy.'
     ],
     signup_failed: [
       'تعذر إنشاء الحساب حالياً. حاول مجدداً.',
@@ -514,12 +530,12 @@ export function getApiErrorMessage(code: string, lang: Language, file?: string):
     message_required: ['يرجى كتابة نص الرسالة.', 'Please enter a message.'],
     message_too_long: ['الرسالة أطول من الحد المسموح (5,000 حرف).', 'Message exceeds the 5,000-character limit.'],
     content_required: ['يرجى إرفاق ملف أو لصق نص للمتابعة.', 'Please attach a file or paste text to continue.'],
-    consent_required: ['يجب الموافقة على سياسة حذف البيانات خلال 48 ساعة.', 'You must accept the 48-hour deletion policy.'],
+    consent_required: ['يجب الموافقة على شروط وسياسة التخزين لمدة سنة.', 'You must accept the terms and 1-year storage policy.'],
     text_too_long: ['النص الملصق يتجاوز الحد المسموح به (50,000 حرف).', 'Pasted text exceeds the 50,000-character limit.'],
     invalid_tracking_code: ['صيغة رقم المتابعة غير صحيحة (مثال: WIQ-AB23CD).', 'Invalid tracking code format (e.g. WIQ-AB23CD).'],
     not_found: [
-      'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الاحتفاظ (48 ساعة) لم تنتهِ.',
-      'No active request was found with that number. Verify the code or note that 48-hour retention may have expired.'
+      'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الحفظ (سنة كاملة) لم تنتهِ.',
+      'No active request was found with that number. Verify the code or note that 1-year storage may have ended.'
     ],
     network_error: [
       'تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.',

@@ -76,6 +76,7 @@ function createMockSupabase() {
     eq(col, val) { this.filters.push(r => r[col] === val); return this; }
     is(col, val) { this.filters.push(r => (val === null ? r[col] == null : r[col] === val)); return this; }
     in(col, vals) { const set = new Set(vals); this.filters.push(r => set.has(r[col])); return this; }
+    gte(col, val) { this.filters.push(r => r[col] != null && r[col] >= val); return this; }
     lte(col, val) { this.filters.push(r => r[col] != null && Date.parse(r[col]) <= Date.parse(val)); return this; }
     or(clause) { this.filters.push(r => matchOrClause(r, clause)); return this; }
     order(col, opts = {}) { this.orderBy = { col, asc: opts.ascending !== false }; return this; }
@@ -533,9 +534,24 @@ test('full account lifecycle: instant signup, avatar, auth-gated free intake, ad
     method: 'GET', headers: { authorization: `Bearer ${jwt2}` }, query: { action: 'file', id: delivId }
   })).status, 403);
 
-  // 10. Advance +49h -> retention cleanup deletes expired request + ALL 4 files,
-  //     AND keeps BOTH registered student accounts + avatars intact!
+  // Public reviews endpoint returns anonymous verified 5-star feedback without email
+  const pubRev = await invoke(thesis, { method: 'GET', query: { action: 'reviews' } });
+  assert.equal(pubRev.status, 200);
+  assert.equal(pubRev.body.reviews.length, 1);
+  assert.equal(pubRev.body.reviews[0].name, 'أحمد');
+  assert.equal(pubRev.body.reviews[0].rating, 5);
+  assert.equal(pubRev.body.reviews[0].email, undefined);
+
+  // 10. Verify 1-year retention: at +49h NOTHING is deleted!
   clockMs += 49 * 60 * 60 * 1000;
+  const earlyClean = await invoke(cleanup, { method: 'POST', headers: { authorization: 'Bearer cron-xyz' } });
+  assert.equal(earlyClean.status, 200);
+  assert.equal(earlyClean.body.deletedRequests, 0);
+  assert.equal(earlyClean.body.deletedFiles, 0);
+
+  // Advance past 1 full year (+365 more days) -> expired request + ALL 4 files deleted,
+  // AND registered student accounts + avatars stay intact!
+  clockMs += 365 * 24 * 60 * 60 * 1000;
   const cleanRes = await invoke(cleanup, { method: 'POST', headers: { authorization: 'Bearer cron-xyz' } });
   assert.equal(cleanRes.status, 200);
   assert.equal(cleanRes.body.deletedRequests, 1);

@@ -2,8 +2,9 @@ import { createClient } from '@supabase/supabase-js';
 
 export const STORAGE_BUCKET = 'wi9ayah-files';
 export const AVATARS_BUCKET = 'wi9ayah-avatars';
-export const RETENTION_HOURS = 48;
-export const RETENTION_MS = RETENTION_HOURS * 60 * 60 * 1000;
+export const RETENTION_DAYS = 365;
+export const RETENTION_HOURS = RETENTION_DAYS * 24;
+export const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 export const ADDITION_WAIT_HOURS = 24;
 export const ADDITION_WAIT_MS = ADDITION_WAIT_HOURS * 60 * 60 * 1000;
 export const PENDING_UPLOAD_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -15,7 +16,7 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file (signed direct
 export const MAX_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB total
 export const MAX_DIRECT_BASE64_TOTAL_BYTES = 2.5 * 1024 * 1024; // 2.5 MB for legacy single-POST JSON flow
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB max avatar image
-// Far-future sentinel for registered account rows so 48h request cleanup never removes them.
+// Far-future sentinel for registered account rows so periodic storage cleanup never removes them.
 export const ACCOUNT_RETENTION_ISO = '2099-12-31T23:59:59.000Z';
 
 export function getSupabaseSecretKey(env = process.env) {

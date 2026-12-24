@@ -425,7 +425,7 @@ async function handleCompleteDeliverable(config, body, res, nowFn) {
     firePush(config.db, {
       studentId: request.student_id,
       title: `تم تسليم طلبك ${request.tracking_code || ''}`.trim(),
-      body: 'ملفاتك المنسّقة جاهزة للعرض والتنزيل الآن داخل حسابك. تذكّر التنزيل قبل 48 ساعة.',
+      body: 'ملفاتك المنسّقة جاهزة للعرض والتنزيل الآن داخل حسابك ومحفوظة لمدة سنة كاملة.',
       url: '/account',
       tag: `deliver-${requestId}`
     });

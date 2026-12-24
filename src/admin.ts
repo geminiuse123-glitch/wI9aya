@@ -35,6 +35,7 @@ import {
   type ThesisStatus
 } from './api';
 import { supabase } from './supabase';
+import { openFileViewer } from './viewer';
 
 const SEEN_STORAGE_KEY = 'wi9ayah_admin_seen_notifs_v1';
 const SOUND_STORAGE_KEY = 'wi9ayah_admin_sound_enabled_v1';
@@ -262,7 +263,7 @@ export async function renderAdmin(
         delete: 'حذف الطلب',
         deleteConfirm: 'هل تريد حذف هذا الطلب وجميع ملفاته نهائياً من قاعدة البيانات والتخزين؟',
         createdAt: 'تاريخ الإرسال',
-        expiresAt: 'موعد الحذف (48 ساعة)',
+        expiresAt: 'مدة الحفظ (سنة)',
         waitUntil: 'انتظار الدمج حتى',
         expiredBadge: 'منتهي الصلاحية',
         mailSent: 'أُرسل البريد',
@@ -271,7 +272,7 @@ export async function renderAdmin(
         mailSkipped: 'محفوظ باللوحة',
         mailBanner: 'جميع الطلبات والملفات تُحفظ وتظهر كاملة هنا. لتفعيل نسخ البريد أيضاً أضف RESEND_API_KEY وMAIL_FROM في Vercel.',
         retryMail: 'إرسال بالبريد',
-        overduePrefix: 'طلبات تجاوزت مدة الاحتفاظ (48 ساعة):',
+        overduePrefix: 'طلبات تجاوزت مدة الحفظ (سنة كاملة):',
         runCleanup: 'تشغيل الحذف الآن',
         cleanupDone: 'اكتمل التنظيف:',
         notifTitle: 'الإشعارات',
@@ -363,7 +364,7 @@ export async function renderAdmin(
         delete: 'Delete request',
         deleteConfirm: 'Permanently delete this request and all its files from database and storage?',
         createdAt: 'Submitted',
-        expiresAt: '48h deletion target',
+        expiresAt: 'Storage expiry (1 year)',
         waitUntil: 'Merge wait until',
         expiredBadge: 'Expired',
         mailSent: 'Email sent',
@@ -372,7 +373,7 @@ export async function renderAdmin(
         mailSkipped: 'Saved here',
         mailBanner: 'All requests and files are saved here. To also send email copies, add RESEND_API_KEY and MAIL_FROM in Vercel.',
         retryMail: 'Send email',
-        overduePrefix: 'Requests past 48h retention:',
+        overduePrefix: 'Requests past 1-year storage:',
         runCleanup: 'Run cleanup now',
         cleanupDone: 'Cleanup completed:',
         notifTitle: 'Notifications',
@@ -901,7 +902,21 @@ export async function renderAdmin(
             viewBtn.disabled = true;
             try {
               const signed = await fetchSignedFileUrl(token, f.id, 'view');
-              window.open(signed.url, '_blank', 'noopener,noreferrer');
+              openFileViewer({
+                file: f,
+                signedViewUrl: signed.url,
+                lang,
+                onDownload: async () => {
+                  try {
+                    const dl = await fetchSignedFileUrl(token, f.id, 'download');
+                    const link = document.createElement('a');
+                    link.href = dl.url;
+                    link.download = dl.name;
+                    link.rel = 'noopener noreferrer';
+                    link.click();
+                  } catch { /* ignore */ }
+                }
+              });
             } catch (err) {
               showBanner(getApiErrorMessage((err as { code?: string })?.code || 'service_error', lang), 'error');
             } finally {

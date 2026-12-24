@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getAccountConfig } from './config.js';
-import { getBearerToken, isOriginAllowed, readJsonBody, respond } from './http.js';
+import { getBearerToken, getQueryParam, isOriginAllowed, readJsonBody, respond } from './http.js';
 import { checkRateLimit } from './rateLimit.js';
 import { generateThesisCode, validateThesisInquiry } from './validation.js';
 
@@ -9,12 +9,50 @@ export function createThesisHandler({
   nowFn = () => new Date()
 } = {}) {
   return async function thesisHandler(req, res) {
+    const config = getConfig();
+    if (!config) return respond(res, 503, { error: 'service_unavailable' });
+
+    // Public anonymous verified reviews endpoint (first name + star rating + comment only)
+    if (req.method === 'GET' && getQueryParam(req, 'action') === 'reviews') {
+      try {
+        const { data: reqs, error } = await config.db
+          .from('wi9ayah_requests')
+          .select('student_id, rating, feedback_comment, doc_type, rated_at')
+          .gte('rating', 4)
+          .order('rated_at', { ascending: false })
+          .limit(12);
+
+        if (error || !reqs?.length) return respond(res, 200, { reviews: [] });
+
+        const withComments = reqs.filter(r => r.feedback_comment && r.feedback_comment.trim().length >= 6);
+        if (!withComments.length) return respond(res, 200, { reviews: [] });
+
+        const studentIds = [...new Set(withComments.map(r => r.student_id).filter(Boolean))];
+        const namesById = new Map();
+        if (studentIds.length) {
+          const { data: stus } = await config.db
+            .from('wi9ayah_students')
+            .select('id, first_name')
+            .in('id', studentIds);
+          for (const s of stus || []) namesById.set(s.id, s.first_name);
+        }
+
+        const reviews = withComments.slice(0, 6).map(r => ({
+          name: namesById.get(r.student_id) || 'طالب جامعي',
+          rating: r.rating,
+          comment: r.feedback_comment.trim().slice(0, 260),
+          docType: r.doc_type || 'other',
+          ratedAt: r.rated_at || null
+        }));
+        return respond(res, 200, { reviews });
+      } catch {
+        return respond(res, 200, { reviews: [] });
+      }
+    }
+
     if (req.method !== 'POST') {
       return respond(res, 405, { error: 'method_not_allowed' });
     }
-
-    const config = getConfig();
-    if (!config) return respond(res, 503, { error: 'service_unavailable' });
 
     if (!isOriginAllowed(req, config.allowedOrigins)) {
       return respond(res, 403, { error: 'forbidden_origin' });

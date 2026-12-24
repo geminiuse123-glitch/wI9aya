@@ -7,31 +7,48 @@ import { renderStaticPage, type StaticPageId } from './pages';
 import { renderToolsPage } from './tools';
 import {
   ApiError,
+  fetchPublicReviews,
   formatDateTimeLatn,
   getApiErrorMessage,
+  getDocTypeLabel,
   lookupRequest,
-  type Language
+  type Language,
+  type PublicReviewDTO
 } from './api';
 import { supabase } from './supabase';
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
-const INSTALL_DISMISSED_KEY = 'wi9ayah_pwa_banner_dismissed';
-
+const LANG_STORAGE_KEY = 'wi9ayah_lang';
 let language: Language = 'ar';
+try {
+  const saved = localStorage.getItem(LANG_STORAGE_KEY);
+  if (saved === 'en' || saved === 'ar') language = saved;
+} catch { /* ignore */ }
+
 let currentAccessToken = '';
 let pendingAuthNotice = '';
 let pendingReturnPath = '';
 let pendingAccountTab: 'requests' | 'support' | 'profile' = 'requests';
-let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
-let installBannerDismissed = false;
+let heroSlideTimer: number | undefined;
 
-try {
-  installBannerDismissed = localStorage.getItem(INSTALL_DISMISSED_KEY) === '1';
-} catch { /* ignore */ }
+function clearHeroTimer() {
+  if (heroSlideTimer !== undefined) {
+    window.clearInterval(heroSlideTimer);
+    heroSlideTimer = undefined;
+  }
+}
+
+function setLanguage(next: Language) {
+  language = next;
+  try { localStorage.setItem(LANG_STORAGE_KEY, next); } catch { /* ignore */ }
+  render();
+}
+
+const SLIDE_IMAGES = [
+  '/slides/slide-1.webp',
+  '/slides/slide-2.webp',
+  '/slides/slide-3.webp',
+  '/slides/slide-4.webp'
+];
 
 const copy = {
   ar: {
@@ -39,6 +56,7 @@ const copy = {
     home: 'الرئيسية',
     services: 'الخدمات',
     tools: 'الأدوات',
+    reviews: 'آراء الطلبة',
     process: 'كيف نعمل',
     track: 'تتبع ملفاتي',
     signIn: 'تسجيل الدخول',
@@ -46,28 +64,49 @@ const copy = {
     start: 'ابدأ طلبك مجاناً',
     startShort: 'ابدأ الآن',
     eyebrow: 'متاح الآن · تنسيق مجاني + تجهيز المذكرات',
-    title1: 'عملك الأكاديمي،',
-    title2: 'بصورة أكثر احترافية.',
-    intro: 'نساعد الطلبة والباحثين في تنسيق الأبحاث والمستندات مجاناً خلال 24 ساعة مع خط زمني وتتبع مباشر، كما نقدم خدمة تجهيز مذكرات الليسانس والماستر والدكتوراه عبر فريق أكاديمي متخصص.',
+    slides: [
+      {
+        title1: 'عملك الأكاديمي،',
+        title2: 'بصورة أكثر احترافية.',
+        intro: 'ننسّق أبحاثك ومستنداتك الجامعية مجاناً خلال 24 ساعة مع حفظ آمن داخل حسابك لمدة سنة كاملة، وقارئ ملفات PDF وصور مدمج.',
+        caption: 'المكتبة البحثية · تنسيق منهجي دقيق'
+      },
+      {
+        title1: 'تجهيز المذكرات،',
+        title2: 'من الخطة حتى التسليم.',
+        intro: 'خدمة متخصصة لطلبة الليسانس والماستر والدكتوراه بإشراف أكاديمي ومتابعة سريعة ومباشرة عبر واتساب.',
+        caption: 'ليسانس · ماستر · دكتوراه'
+      },
+      {
+        title1: 'أدوات بحث مجانية،',
+        title2: 'وتوثيق دقيق في ثوانٍ.',
+        intro: 'احسب كلمات وصفحات بحثك وأنشئ مراجع APA 7 وMLA 9 وChicago مجاناً دون الحاجة لتسجيل الدخول.',
+        caption: 'APA 7 · MLA 9 · Chicago'
+      },
+      {
+        title1: 'ملفاتك محفوظة،',
+        title2: 'لمدة سنة كاملة.',
+        intro: 'مساحة طالب منظمة ونظيفة تجمع طلباتك وملفاتك المنجزة والدعم المباشر مع إمكانية المعاينة الداخلية الفورية.',
+        caption: 'تخزين خاص آمن · 365 يوماً'
+      }
+    ],
+    slidePrev: 'الشريحة السابقة',
+    slideNext: 'الشريحة التالية',
     heroThesisBtn: 'تجهيز مذكرة (مدفوع)',
     trust1: 'تنسيق مجاني للطلبة',
-    trust2: 'دعم الصور المرجعية PNG/JPG',
-    trust3: 'حذف تلقائي للملفات بعد 48 ساعة',
-    chip1Title: 'صيغ مدعومة',
-    chip1Sub: 'PDF · DOC · DOCX · IMG',
-    chip2Title: 'تسليم سريع',
-    chip2Sub: 'حتى 24 ساعة',
+    trust2: 'قارئ PDF وصور داخلي',
+    trust3: 'حفظ الملفات لمدة سنة كاملة',
     qaNew: 'تنسيق مجاني',
     qaThesis: 'تجهيز مذكرة',
     qaTools: 'أدوات مجانية',
     qaTrack: 'تتبع طلب',
     qaSupport: 'الدعم',
     free: 'التنسيق المجاني للطلبة',
-    freeDesc: 'أرسل ملفاتك أو نصك واختر تفضيلات التنسيق والتوثيق لتستلم العمل المنجز داخل حسابك مع إمكانية التقييم وطلب تعديل بسيط.',
+    freeDesc: 'أرسل ملفاتك أو نصك واختر تفضيلات التنسيق والتوثيق لتستلم العمل المنجز داخل حسابك مع معاينة PDF داخلية وتقييم.',
     freePoints: [
       'دعم PDF وDOC وDOCX وصور مرجعية PNG وJPG وWebP',
       'اختيار نوع المستند ونظام التوثيق والخط والتباعد',
-      'خط زمني مرئي وعدّاد تنازلي للحذف (48 ساعة)',
+      'قارئ ملفات داخلي وحفظ آمن داخل حسابك لمدة سنة',
       'تقييم بعد التسليم وإمكانية طلب تعديل بسيط واحد'
     ],
     paid: 'تجهيز المذكرات والرسائل',
@@ -82,10 +121,10 @@ const copy = {
     freeTag: 'مجاني بالكامل',
     time: 'خلال 24 ساعة',
     timeDesc: 'المدة المستهدفة للتسليم المجاني',
-    privacyFact: 'حذف تلقائي 48 ساعة',
-    privacyFactDesc: 'تخزين خاص مشفّر بعدّاد تنازلي مباشر',
-    supportFact: 'دعم وإشعارات فورية',
-    supportFactDesc: 'محادثة داخل حسابك + إشعارات التطبيق',
+    privacyFact: 'تخزين سنة كاملة',
+    privacyFactDesc: 'ملفاتك محفوظة 365 يوماً داخل حسابك',
+    supportFact: 'دعم مباشر وسريع',
+    supportFactDesc: 'محادثة داخل حسابك + قارئ ملفات داخلي',
     toolsFact: 'أدوات أكاديمية مجانية',
     toolsFactDesc: 'حاسبة كلمات ومولّد مراجع APA/MLA/Chicago',
     servicesTitle: 'خدمات تناسب مرحلتك الدراسية',
@@ -105,14 +144,42 @@ const copy = {
     baAfterBody: 'فقرات متزنة بخط أكاديمي موحد وتباعد 1.5، مع ترقيم واضح للعناوين وتوثيق منظم للمراجع.',
     baAfterRef: '(الخطيب، 2025، ص. 14)',
     baAfterFooter: 'صفحة 1 · APA 7',
+    reviewsKicker: 'REVIEWS',
+    reviewsTitle: 'آراء الطلبة والباحثين',
+    reviewsIntro: 'انطباعات من تجارب تنسيق الأبحاث والمذكرات على منصة وقاية برو.',
+    reviewsVerified: 'تقييم موثّق',
+    reviewsSampleTag: 'نموذج تجربة',
+    fallbackReviews: [
+      {
+        name: 'أحمد م.',
+        rating: 5,
+        comment: 'التنسيق كان منظماً جداً، توحيد العناوين وتوثيق APA وفّر علي ساعات طويلة قبل موعد التسليم.',
+        docType: 'university_research',
+        ratedAt: null
+      },
+      {
+        name: 'سارة ع.',
+        rating: 5,
+        comment: 'سهولة رفع صور تعليمات الأستاذ مع ملف Word وقراءة الملف المنجز مباشرة داخل الحساب كانت ممتازة.',
+        docType: 'report',
+        ratedAt: null
+      },
+      {
+        name: 'يوسف ح.',
+        rating: 5,
+        comment: 'فريق متعاون وردّ سريع عبر الدعم المباشر، وحفظ الملفات داخل الحساب لمدة سنة مريح جداً.',
+        docType: 'thesis_plan',
+        ratedAt: null
+      }
+    ] as PublicReviewDTO[],
     processTitle: 'كيف نعمل في 3 خطوات',
     processIntro: 'من رفع ملفاتك وصور التعليمات حتى استلام المستند المنجز وتقييمه.',
     p1: 'أنشئ حسابك فوراً',
     p1d: 'ارفع صورة شخصية يظهر فيها الوجه ثم أدخل بياناتك للدخول الفوري بلا تفعيل بريد.',
     p2: 'ارفع الملفات وحدد التفضيلات',
     p2d: 'أرفق مستنداتك وصورك المرجعية واختر نوع المستند والتوثيق والخط والتباعد.',
-    p3: 'تابع واستلم وقيّم',
-    p3d: 'راقب الخط الزمني وعدّاد 48 ساعة، استلم ملفك، وقيّم الخدمة أو اطلب تعديلاً بسيطاً.',
+    p3: 'تابع واستلم واقرأ داخلياً',
+    p3d: 'راقب الخط الزمني، استعرض ملفك في قارئ PDF الداخلي، واحتفظ به في حسابك لمدة سنة كاملة.',
     trackTitle: 'تتبع ملفاتي',
     trackDesc: 'أدخل رقم التتبع لعرض الحالة السريعة فوراً، أو افتح حسابك لإضافة ملفات واستلام العمل.',
     trackPlaceholder: 'WIQ-XXXXXX',
@@ -131,22 +198,17 @@ const copy = {
         a: 'نعم، يمكنك إرفاق صور تعليمات الأستاذ أو الصفحات المرجعية بصيغ PNG وJPG وWebP بجانب PDF وDOC وDOCX.'
       },
       {
-        q: 'كيف أطلب خدمة تجهيز المذكرات المدفوعة؟',
-        a: 'افتح صفحة «تجهيز المذكرات»، أدخل الاسم واللقب ورقم واتساب والدرجة العلمية (ليسانس/ماستر/دكتوراه) وموضوع البحث، وسيتواصل معك فريقنا قريباً.'
+        q: 'كم تبقى ملفاتي محفوظة في حسابي؟',
+        a: 'تُحفظ ملفات طلباتك والأعمال المسلّمة بأمان داخل حسابك لمدة سنة كاملة (365 يوماً) مع إمكانية المعاينة والتنزيل في أي وقت.'
       },
       {
-        q: 'هل يمكنني طلب تعديل بعد استلام الملف؟',
-        a: 'نعم، بعد التسليم يظهر لك خيار التقييم بالنجوم وطلب تعديل بسيط واحد مرتبط بنفس الطلب مباشرة داخل حسابك.'
+        q: 'كيف أطلب خدمة تجهيز المذكرات المدفوعة؟',
+        a: 'افتح صفحة «تجهيز المذكرات»، أدخل الاسم واللقب ورقم واتساب والدرجة العلمية (ليسانس/ماستر/دكتوراه) وموضوع البحث، وسيتواصل معك فريقنا قريباً.'
       }
     ],
-    pwaBannerTitle: 'ثبّت تطبيق وقاية برو على جهازك',
-    pwaBannerDesc: 'وصول أسرع كالتطبيق مع إشعارات فورية عند تسليم ملفك أو رد الدعم.',
-    pwaInstallBtn: 'تثبيت التطبيق',
-    pwaDismissBtn: 'لاحقاً',
-    pwaIosHint: 'على iPhone/Safari: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية».',
     ctaBandKicker: 'ابدأ في أقل من دقيقة',
     ctaBandTitle: 'كل طلباتك وملفاتك وأدواتك الأكاديمية في منصة واحدة',
-    ctaBandDesc: 'تنسيق مجاني منظم، تجهيز مذكرات باحتراف، ودعم مباشر من الهاتف أو الحاسوب.',
+    ctaBandDesc: 'تنسيق مجاني منظم، تجهيز مذكرات باحتراف، وحفظ آمن لمدة سنة كاملة.',
     ctaBandBtn: 'أنشئ حسابك المجاني',
     ctaBandBtnLogged: 'افتح حسابي',
     footerTagline: 'منصة وقاية برو للخدمات الأكاديمية وتنسيق الأبحاث وتجهيز المذكرات للطلبة والباحثين.',
@@ -155,25 +217,22 @@ const copy = {
     footerContactTitle: 'التواصل الرسمي',
     footerCopyEmail: 'نسخ البريد',
     footerEmailCopied: 'تم نسخ البريد!',
-    footerTrust1: 'حذف تلقائي بعد 48 ساعة',
+    footerTrust1: 'حفظ آمن لمدة سنة كاملة',
     footerTrust2: 'تخزين خاص مشفّر',
-    footerTrust3: 'دعم مباشر داخل الحساب',
-    footerInstall: 'تثبيت كتطبيق (PWA)',
+    footerTrust3: 'قارئ PDF ودعم مباشر',
     footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
     footerCopyright: '© 2026 WI9AYAH PRO · جميع الحقوق محفوظة',
     location: 'مصر · فريق أكاديمي',
-    notFound: 'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الاحتفاظ (48 ساعة) لم تنتهِ.',
+    notFound: 'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الحفظ (سنة كاملة) لم تنتهِ.',
     inProgress: 'قيد التنفيذ',
     waitingMerge: 'في انتظار الدمج (حتى 24 ساعة)',
     completed: 'جاهز للتسليم',
     cancelled: 'ملغى',
     trackCode: 'رقم التتبع',
-    artLabel: 'مساحة عمل وقاية برو',
-    artCaption: 'تنسيق • تتبع • دعم مباشر',
     additionsCount: 'الإضافات',
     deliverablesCount: 'الملفات الجاهزة',
     waitUntilLabel: 'فترة انتظار الدمج حتى',
-    expiresLabel: 'الحذف التلقائي في',
+    expiresLabel: 'محفوظ حتى',
     filesCount: 'الملفات المرسلة',
     about: 'من نحن',
     faq: 'الأسئلة الشائعة',
@@ -186,6 +245,7 @@ const copy = {
     home: 'Home',
     services: 'Services',
     tools: 'Tools',
+    reviews: 'Reviews',
     process: 'How it works',
     track: 'Track my files',
     signIn: 'Sign in',
@@ -193,28 +253,49 @@ const copy = {
     start: 'Start free request',
     startShort: 'Start now',
     eyebrow: 'Live now · Free formatting + Thesis prep',
-    title1: 'Your academic work,',
-    title2: 'professionally presented.',
-    intro: 'We format research papers and student documents for free within 24 hours with visual tracking, and offer dedicated thesis preparation for Bachelor, Master, and PhD students.',
+    slides: [
+      {
+        title1: 'Your academic work,',
+        title2: 'professionally presented.',
+        intro: 'We format research papers for free within 24 hours with 1 full year of private storage and a built-in PDF & image reader.',
+        caption: 'Academic Library · Methodical Formatting'
+      },
+      {
+        title1: 'Thesis preparation,',
+        title2: 'from outline to defense.',
+        intro: 'Dedicated paid support for Bachelor, Master, and PhD students with direct WhatsApp coordination.',
+        caption: 'Bachelor · Master · PhD'
+      },
+      {
+        title1: 'Free research tools,',
+        title2: 'clean citations in seconds.',
+        intro: 'Count words and pages or generate APA 7, MLA 9, and Chicago references instantly without logging in.',
+        caption: 'APA 7 · MLA 9 · Chicago'
+      },
+      {
+        title1: 'Your files stored safely,',
+        title2: 'for one full year.',
+        intro: 'A calm, organized student portal keeping your drafts, finished work, and direct support together.',
+        caption: 'Private Cloud Storage · 365 Days'
+      }
+    ],
+    slidePrev: 'Previous slide',
+    slideNext: 'Next slide',
     heroThesisBtn: 'Thesis prep (paid)',
     trust1: 'Free formatting for students',
-    trust2: 'Reference images PNG/JPG',
-    trust3: 'Auto-deleted after 48h',
-    chip1Title: 'Formats',
-    chip1Sub: 'PDF · DOC · DOCX · IMG',
-    chip2Title: 'Turnaround',
-    chip2Sub: 'Up to 24h',
+    trust2: 'Built-in PDF & image reader',
+    trust3: '1-year safe file storage',
     qaNew: 'Free format',
     qaThesis: 'Thesis prep',
     qaTools: 'Free tools',
     qaTrack: 'Track',
     qaSupport: 'Support',
     free: 'Free student formatting',
-    freeDesc: 'Upload files or text, pick formatting and citation preferences, receive finished work in your account, and rate or request one minor revision.',
+    freeDesc: 'Upload files or text, choose formatting preferences, view finished PDFs inside your account, and rate or request one minor revision.',
     freePoints: [
       'PDF, DOC, DOCX plus reference images (PNG, JPG, WebP)',
       'Choose document type, citation style, font & spacing',
-      'Visual timeline & live 48-hour deletion countdown',
+      'Built-in PDF reader & 1-year private cloud storage',
       'Post-delivery star rating & 1 minor revision request'
     ],
     paid: 'Thesis & dissertation prep',
@@ -229,10 +310,10 @@ const copy = {
     freeTag: '100% Free',
     time: 'Within 24 hours',
     timeDesc: 'Target turnaround for free requests',
-    privacyFact: '48h auto-deletion',
-    privacyFactDesc: 'Private storage with live countdown timer',
-    supportFact: 'Live support & push',
-    supportFactDesc: 'Direct chat + installable app alerts',
+    privacyFact: '1-year storage',
+    privacyFactDesc: 'Files kept 365 days inside your account',
+    supportFact: 'Live support & reader',
+    supportFactDesc: 'Direct chat + built-in file viewer',
     toolsFact: 'Free research tools',
     toolsFactDesc: 'Word counter & APA/MLA/Chicago generator',
     servicesTitle: 'Services for every academic stage',
@@ -252,14 +333,42 @@ const copy = {
     baAfterBody: 'Balanced paragraphs with unified academic font, 1.5 line spacing, crisp hierarchy, and properly styled citations.',
     baAfterRef: '(Al-Khatib, 2025, p. 14)',
     baAfterFooter: 'Page 1 · APA 7',
+    reviewsKicker: 'REVIEWS',
+    reviewsTitle: 'What students & researchers say',
+    reviewsIntro: 'Experiences from formatting research papers and planning theses with WI9AYAH PRO.',
+    reviewsVerified: 'Verified rating',
+    reviewsSampleTag: 'Sample review',
+    fallbackReviews: [
+      {
+        name: 'Ahmed M.',
+        rating: 5,
+        comment: 'The formatting was super clean and consistent. APA citations saved me hours before my deadline.',
+        docType: 'university_research',
+        ratedAt: null
+      },
+      {
+        name: 'Sara A.',
+        rating: 5,
+        comment: 'Attaching photos of my professor’s instructions alongside Word files and previewing the finished PDF in-app worked effortlessly.',
+        docType: 'report',
+        ratedAt: null
+      },
+      {
+        name: 'Youssef H.',
+        rating: 5,
+        comment: 'Responsive support chat and having my formatted files stored safely for a full year is genuinely reassuring.',
+        docType: 'thesis_plan',
+        ratedAt: null
+      }
+    ] as PublicReviewDTO[],
     processTitle: 'How it works in 3 steps',
-    processIntro: 'From uploading drafts and instruction photos to downloading and rating your finished work.',
+    processIntro: 'From uploading drafts and instruction photos to reading and downloading your finished work.',
     p1: 'Create your account',
     p1d: 'Upload a face-visible photo and enter your details for instant signup without email confirmation.',
     p2: 'Upload files & preferences',
     p2d: 'Attach documents and reference images, then choose doc type, citation style, font, and spacing.',
-    p3: 'Track, receive & rate',
-    p3d: 'Follow the visual timeline & 48h countdown, download work, and rate or request one minor edit.',
+    p3: 'Track, preview & keep 1 year',
+    p3d: 'Follow the visual timeline, preview PDFs inside the app, and access your work for 365 days.',
     trackTitle: 'Track my files',
     trackDesc: 'Enter your tracking number for an instant status check, or open your account to manage files.',
     trackPlaceholder: 'WIQ-XXXXXX',
@@ -278,22 +387,17 @@ const copy = {
         a: 'Yes. Upload PNG, JPG, or WebP photos of professor guidelines alongside PDF, DOC, and DOCX files.'
       },
       {
-        q: 'How do I request paid thesis preparation?',
-        a: 'Open the Thesis Prep page, fill in your name, WhatsApp number, degree (Bachelor/Master/PhD), and topic — our team will contact you soon.'
+        q: 'How long are my files stored?',
+        a: 'All request and delivered files stay safely inside your account for 1 full year (365 days).'
       },
       {
-        q: 'Can I request a minor edit after delivery?',
-        a: 'Yes. Delivered requests include a star rating and one minor revision request directly inside your account.'
+        q: 'How do I request paid thesis preparation?',
+        a: 'Open the Thesis Prep page, fill in your name, WhatsApp number, degree (Bachelor/Master/PhD), and topic — our team will contact you soon.'
       }
     ],
-    pwaBannerTitle: 'Install WI9AYAH PRO as an app',
-    pwaBannerDesc: 'Faster access on your phone plus push alerts when files arrive or support replies.',
-    pwaInstallBtn: 'Install app',
-    pwaDismissBtn: 'Later',
-    pwaIosHint: 'On iPhone/Safari: tap Share, then "Add to Home Screen".',
     ctaBandKicker: 'Ready in under a minute',
     ctaBandTitle: 'Requests, thesis inquiries, and free tools in one place',
-    ctaBandDesc: 'Free organized formatting, paid thesis support, and direct communication on phone or desktop.',
+    ctaBandDesc: 'Free organized formatting, paid thesis support, and 1-year private storage.',
     ctaBandBtn: 'Create free account',
     ctaBandBtnLogged: 'Open my account',
     footerTagline: 'Academic formatting, research tools, and thesis preparation services for students and researchers.',
@@ -302,25 +406,22 @@ const copy = {
     footerContactTitle: 'Official contact',
     footerCopyEmail: 'Copy email',
     footerEmailCopied: 'Email copied!',
-    footerTrust1: '48h auto-deletion',
+    footerTrust1: '1-year safe file storage',
     footerTrust2: 'Private encrypted storage',
-    footerTrust3: 'Direct account support',
-    footerInstall: 'Install app (PWA)',
+    footerTrust3: 'In-app PDF reader & chat',
     footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
     footerCopyright: '© 2026 WI9AYAH PRO · All rights reserved',
     location: 'Egypt · Academic team',
-    notFound: 'No active request was found with that number. Check the code or note that 48-hour retention may have expired.',
+    notFound: 'No active request was found with that number. Check the code or note that 1-year storage may have ended.',
     inProgress: 'In progress',
     waitingMerge: 'Waiting to merge (up to 24h)',
     completed: 'Ready / Delivered',
     cancelled: 'Cancelled',
     trackCode: 'Tracking number',
-    artLabel: 'WI9AYAH PRO Workspace',
-    artCaption: 'Format · Track · Support',
     additionsCount: 'Additions',
     deliverablesCount: 'Ready files',
     waitUntilLabel: 'Merge wait until',
-    expiresLabel: 'Auto-deletion target',
+    expiresLabel: 'Stored until',
     filesCount: 'Submitted files',
     about: 'About us',
     faq: 'FAQ',
@@ -332,8 +433,9 @@ const copy = {
 
 const iconPaths: Record<string, string> = {
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  chevL: '<path d="m15 18-6-6 6-6"/>',
+  chevR: '<path d="m9 18 6-6-6-6"/>',
   file: '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v6h5M9 13h7M9 17h7"/>',
-  layers: '<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   pin: '<path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0z"/><circle cx="12" cy="10" r="2"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
@@ -345,9 +447,9 @@ const iconPaths: Record<string, string> = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18z"/>',
   cap: '<path d="m2 10 10-5 10 5-10 5z"/><path d="M6 12v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/>',
   tools: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2z"/>',
-  download: '<path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 19h14"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-  spark: '<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>'
+  spark: '<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+  quote: '<path d="M9 11H5a2 2 0 0 1 2-4h1V5H7a4 4 0 0 0-4 4v6h6v-4zm10 0h-4a2 2 0 0 1 2-4h1V5h-1a4 4 0 0 0-4 4v6h6v-4z"/>'
 };
 
 function icon(name: string) {
@@ -356,16 +458,7 @@ function icon(name: string) {
 
 const logo = `<img class="logo-mark" src="${import.meta.env.BASE_URL}wi9ayah-mark.svg" alt="" width="44" height="44"/>`;
 
-function isStandalone(): boolean {
-  return window.matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
-}
-
-function isIos(): boolean {
-  return /iphone|ipad|ipod/i.test(navigator.userAgent);
-}
-
 function buildFooterHtml(t: typeof copy.ar): string {
-  const showInstall = !isStandalone();
   return `<footer class="site-footer-dark">
     <div class="wrap footer-dark-grid">
       <div class="footer-brand-col">
@@ -373,9 +466,7 @@ function buildFooterHtml(t: typeof copy.ar): string {
         <p class="footer-tagline-dark">${t.footerTagline}</p>
         <div class="footer-badges-row">
           <span class="footer-pill">${icon('pin')} ${t.location}</span>
-          ${showInstall ? `<button type="button" class="footer-install-btn" id="footer-install">${icon('download')} ${t.footerInstall}</button>` : ''}
         </div>
-        <p class="footer-ios-note hidden" id="footer-ios-note">${t.pwaIosHint}</p>
       </div>
 
       <div class="footer-dark-col">
@@ -432,8 +523,7 @@ function bindFooterEvents(scope: ParentNode) {
     });
   });
   scope.querySelector('#footer-lang')?.addEventListener('click', () => {
-    language = language === 'ar' ? 'en' : 'ar';
-    render();
+    setLanguage(language === 'ar' ? 'en' : 'ar');
   });
   const copyMailBtn = scope.querySelector<HTMLButtonElement>('#footer-copy-mail');
   copyMailBtn?.addEventListener('click', async () => {
@@ -448,48 +538,6 @@ function bindFooterEvents(scope: ParentNode) {
       if (labelSpan) labelSpan.textContent = t.footerCopyEmail;
     }, 2000);
   });
-  const installBtn = scope.querySelector<HTMLButtonElement>('#footer-install');
-  const iosNote = scope.querySelector<HTMLElement>('#footer-ios-note');
-  installBtn?.addEventListener('click', async () => {
-    if (deferredInstallPrompt) {
-      await deferredInstallPrompt.prompt();
-      const choice = await deferredInstallPrompt.userChoice;
-      if (choice.outcome === 'accepted') deferredInstallPrompt = null;
-      render();
-    } else if (iosNote) {
-      iosNote.classList.remove('hidden');
-    }
-  });
-}
-
-function renderHeroArt(t: typeof copy.ar) {
-  return `<div class="hero-visual" aria-hidden="true">
-    <div class="art">
-      <div class="art-grid"></div>
-      <div class="art-ring ring-one"></div>
-      <div class="art-ring ring-two"></div>
-      <svg class="paper-art" viewBox="0 0 420 330" fill="none">
-        <g transform="rotate(-11 205 165)"><rect x="91" y="47" width="211" height="251" rx="16" fill="#6aa395" opacity="0.72"/><rect x="102" y="38" width="211" height="251" rx="16" fill="#b8d5c2"/></g>
-        <g transform="rotate(6 215 160)"><path d="M128 32h133l42 42v201a14 14 0 0 1-14 14H128a14 14 0 0 1-14-14V46a14 14 0 0 1 14-14z" fill="#fffdf5"/>
-        <path d="M261 32v30a12 12 0 0 0 12 12h30" fill="#d0e2ce"/>
-        <rect x="139" y="66" width="76" height="9" rx="4.5" fill="#17665c"/>
-        <rect x="139" y="92" width="110" height="5" rx="2.5" fill="#8fb3a2"/>
-        <path d="M141 120h137M141 135h137M141 150h112M141 178h137M141 193h137M141 208h91" stroke="#b5cabb" stroke-width="5.5" stroke-linecap="round"/>
-        <rect x="139" y="232" width="72" height="26" rx="8" fill="#dbe9d5"/><path d="m153 245 5 5 11-12" stroke="#17665c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
-        <circle cx="315" cy="246" r="29" fill="#e5b86d"/><path d="m303 246 8 8 15-17" stroke="#154e46" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M62 80v18M53 89h18M352 120v12M346 126h12" stroke="#d2e3c7" stroke-width="2" stroke-linecap="round"/>
-      </svg>
-      <div class="art-chip art-chip-top">
-        <span class="art-chip-icon">${icon('file')}</span>
-        <span><strong>${t.chip1Title}</strong><small dir="ltr">${t.chip1Sub}</small></span>
-      </div>
-      <div class="art-chip art-chip-side">
-        <span class="art-chip-icon gold">${icon('clock')}</span>
-        <span><strong>${t.chip2Title}</strong><small>${t.chip2Sub}</small></span>
-      </div>
-      <div class="art-label"><span class="art-dot"></span><span id="art-label"></span></div>
-    </div>
-  </div>`;
 }
 
 type AppRoute = 'home' | 'account' | 'admin' | 'tools' | 'request' | 'thesis' | StaticPageId;
@@ -511,6 +559,7 @@ function getRoute(): AppRoute {
 function navigatePath(target: string) {
   clearAccountPolling();
   clearAdminPolling();
+  clearHeroTimer();
   const normalized = target.startsWith('/') ? target : `/${target}`;
   const current = location.pathname + location.search;
   if (current !== normalized || location.hash) {
@@ -554,8 +603,8 @@ function updateSeoMeta(route: AppRoute) {
     home: {
       title: ar ? 'WI9AYAH PRO | وقاية برو لتنسيق الأبحاث وتجهيز المذكرات' : 'WI9AYAH PRO | Academic Formatting & Thesis Prep',
       desc: ar
-        ? 'خدمة تنسيق مجاني للأبحاث والملفات الأكاديمية مع صور مرجعية، أدوات توثيق مجانية APA/MLA/Chicago، وتجهيز مذكرات الليسانس والماستر والدكتوراه.'
-        : 'Free student document formatting with reference images, free APA/MLA/Chicago citation tools, and Bachelor/Master/PhD thesis preparation.',
+        ? 'خدمة تنسيق مجاني للأبحاث والملفات الأكاديمية مع حفظ آمن لمدة سنة كاملة، أدوات توثيق مجانية APA/MLA/Chicago، وتجهيز مذكرات الليسانس والماستر والدكتوراه.'
+        : 'Free student document formatting with 1-year private storage, free APA/MLA/Chicago citation tools, and Bachelor/Master/PhD thesis preparation.',
       path: '/'
     },
     request: {
@@ -582,12 +631,12 @@ function updateSeoMeta(route: AppRoute) {
     },
     faq: {
       title: ar ? 'الأسئلة الشائعة | WI9AYAH PRO' : 'FAQ | WI9AYAH PRO',
-      desc: ar ? 'إجابات سريعة عن التنسيق المجاني، الصور المرجعية، تجهيز المذكرات، والحذف التلقائي بعد 48 ساعة.' : 'Quick answers on free formatting, reference images, thesis preparation, and 48-hour deletion.',
+      desc: ar ? 'إجابات سريعة عن التنسيق المجاني، الصور المرجعية، تجهيز المذكرات، والحفظ لمدة سنة كاملة.' : 'Quick answers on free formatting, reference images, thesis preparation, and 1-year storage.',
       path: '/faq'
     },
     privacy: {
       title: ar ? 'سياسة الخصوصية | WI9AYAH PRO' : 'Privacy Policy | WI9AYAH PRO',
-      desc: ar ? 'كيف نحمي بيانات الطلبة والملفات وسياسة الحذف التلقائي خلال 48 ساعة.' : 'How student files and data are protected under our 48-hour retention policy.',
+      desc: ar ? 'كيف نحمي بيانات الطلبة والملفات وسياسة الحفظ الآمن لمدة سنة كاملة.' : 'How student files and data are protected under our 1-year storage policy.',
       path: '/privacy'
     },
     terms: {
@@ -651,7 +700,123 @@ function mountAppBottomNav(active: 'home' | 'services' | 'track' | 'account' | '
   });
 }
 
+function renderReviewsCards(grid: HTMLElement, items: PublicReviewDTO[], isReal: boolean, t: typeof copy.ar) {
+  grid.replaceChildren();
+  for (const rev of items.slice(0, 6)) {
+    const card = document.createElement('article');
+    card.className = 'review-card';
+
+    const top = document.createElement('div');
+    top.className = 'review-card-top';
+    const stars = document.createElement('span');
+    stars.className = 'review-stars';
+    const r = Math.min(5, Math.max(1, Math.round(rev.rating || 5)));
+    stars.textContent = '★'.repeat(r) + '☆'.repeat(5 - r);
+    stars.setAttribute('aria-label', `${r}/5`);
+
+    const badge = document.createElement('span');
+    badge.className = `review-badge${isReal ? ' is-verified' : ''}`;
+    badge.textContent = isReal ? t.reviewsVerified : t.reviewsSampleTag;
+    top.append(stars, badge);
+
+    const quote = document.createElement('p');
+    quote.className = 'review-comment';
+    quote.textContent = `“${rev.comment}”`;
+
+    const author = document.createElement('div');
+    author.className = 'review-author';
+    const init = document.createElement('span');
+    init.className = 'review-avatar';
+    init.textContent = (rev.name || 'W').trim().charAt(0).toUpperCase();
+    const meta = document.createElement('div');
+    const nm = document.createElement('strong');
+    nm.textContent = rev.name;
+    const dt = document.createElement('small');
+    dt.textContent = getDocTypeLabel(rev.docType, language);
+    meta.append(nm, dt);
+    author.append(init, meta);
+
+    card.append(top, quote, author);
+    grid.append(card);
+  }
+}
+
+function initHeroSlideshow(t: typeof copy.ar) {
+  clearHeroTimer();
+  const rootEl = document.querySelector<HTMLElement>('#hero-slideshow');
+  if (!rootEl) return;
+
+  const imgs = rootEl.querySelectorAll<HTMLElement>('.hs-slide');
+  const dots = rootEl.querySelectorAll<HTMLButtonElement>('.hs-dot');
+  const titleEl = rootEl.querySelector<HTMLElement>('#hs-title');
+  const introEl = rootEl.querySelector<HTMLElement>('#hs-intro');
+  const captionEl = rootEl.querySelector<HTMLElement>('#hs-caption');
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let active = 0;
+
+  const showSlide = (idx: number) => {
+    active = (idx + imgs.length) % imgs.length;
+    imgs.forEach((el, i) => el.classList.toggle('is-active', i === active));
+    dots.forEach((d, i) => {
+      const on = i === active;
+      d.classList.toggle('is-active', on);
+      d.setAttribute('aria-current', on ? 'true' : 'false');
+    });
+    const slideData = t.slides[active];
+    if (titleEl && slideData) {
+      titleEl.innerHTML = `${slideData.title1}<br/><em>${slideData.title2}</em>`;
+    }
+    if (introEl && slideData) introEl.textContent = slideData.intro;
+    if (captionEl && slideData) captionEl.textContent = slideData.caption;
+  };
+
+  const restartAuto = () => {
+    clearHeroTimer();
+    if (!reduced) {
+      heroSlideTimer = window.setInterval(() => showSlide(active + 1), 5800);
+    }
+  };
+
+  rootEl.querySelector('#hs-prev')?.addEventListener('click', () => {
+    showSlide(active - 1);
+    restartAuto();
+  });
+  rootEl.querySelector('#hs-next')?.addEventListener('click', () => {
+    showSlide(active + 1);
+    restartAuto();
+  });
+  dots.forEach((d, i) => {
+    d.addEventListener('click', () => {
+      showSlide(i);
+      restartAuto();
+    });
+  });
+
+  // Pause autoplay on hover/focus
+  rootEl.addEventListener('mouseenter', clearHeroTimer);
+  rootEl.addEventListener('mouseleave', restartAuto);
+
+  // Basic touch swipe support
+  let touchStartX = 0;
+  rootEl.addEventListener('touchstart', e => {
+    touchStartX = e.changedTouches[0]?.clientX || 0;
+  }, { passive: true });
+  rootEl.addEventListener('touchend', e => {
+    const dx = (e.changedTouches[0]?.clientX || 0) - touchStartX;
+    if (Math.abs(dx) > 48) {
+      const isRtl = language === 'ar';
+      const goNext = isRtl ? dx > 0 : dx < 0;
+      showSlide(active + (goNext ? 1 : -1));
+      restartAuto();
+    }
+  }, { passive: true });
+
+  showSlide(0);
+  restartAuto();
+}
+
 function render() {
+  clearHeroTimer();
   const t = copy[language];
   const route = getRoute();
   document.documentElement.lang = language;
@@ -665,10 +830,7 @@ function render() {
       document.querySelector<HTMLElement>('#app')!,
       language,
       logo,
-      () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       () => navigate('home')
     );
     return;
@@ -697,10 +859,7 @@ function render() {
       footerHtml: buildFooterHtml(t),
       accessToken: currentAccessToken,
       additionCode: validAddCode || undefined,
-      onToggleLanguage: () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onNavigate: (p) => navigatePath(p),
       onBindFooter: (scope) => bindFooterEvents(scope),
       onRefreshToken: syncSessionToken,
@@ -723,10 +882,7 @@ function render() {
       logo,
       footerHtml: buildFooterHtml(t),
       accessToken: currentAccessToken || undefined,
-      onToggleLanguage: () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onNavigate: (p) => navigatePath(p),
       onBindFooter: (scope) => bindFooterEvents(scope)
     });
@@ -746,10 +902,7 @@ function render() {
       logo,
       authNotice: notice,
       initialTab: tab,
-      onToggleLanguage: () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onGoHome: () => navigate('home'),
       onOpenNewRequest: () => void goToFreeRequestPage(),
       onOpenAddition: (code) => void goToFreeRequestPage(code),
@@ -776,10 +929,7 @@ function render() {
       logo,
       footerHtml: buildFooterHtml(t),
       isLoggedIn: Boolean(currentAccessToken),
-      onToggleLanguage: () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onNavigate: (p) => navigatePath(p),
       onStartFree: () => void goToFreeRequestPage(),
       onOpenThesis: () => navigate('thesis'),
@@ -798,10 +948,7 @@ function render() {
       lang: language,
       logo,
       isLoggedIn: Boolean(currentAccessToken),
-      onToggleLanguage: () => {
-        language = language === 'ar' ? 'en' : 'ar';
-        render();
-      },
+      onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onNavigate: (p) => navigatePath(p)
     });
     return;
@@ -815,7 +962,6 @@ function render() {
   const isLoggedIn = Boolean(currentAccessToken);
   const langToggleLabel = language === 'ar' ? 'EN' : 'AR';
   const langToggleDesktop = language === 'ar' ? 'English' : 'العربية';
-  const showInstallBanner = !installBannerDismissed && !isStandalone() && (Boolean(deferredInstallPrompt) || isIos());
 
   document.querySelector('#app')!.innerHTML = `
     <header class="header"><div class="header-inner wrap">
@@ -824,7 +970,7 @@ function render() {
         <a class="nav-home" href="#home">${t.home}</a>
         <a href="#services">${t.services}</a>
         <a href="/tools" data-nav="/tools">${t.tools}</a>
-        <a href="#process">${t.process}</a>
+        <a href="#reviews">${t.reviews}</a>
         <a href="#track">${t.track}</a>
         <a href="/about" data-nav="/about">${t.about}</a>
       </nav>
@@ -836,41 +982,42 @@ function render() {
     </div></header>
 
     <main id="home" class="landing-main">
-      ${showInstallBanner ? `<div class="wrap pwa-banner-wrap">
-        <div class="pwa-install-banner" role="region" aria-label="${t.pwaBannerTitle}">
-          <div class="pwa-banner-info">
-            <span class="pwa-banner-icon">${icon('download')}</span>
-            <div>
-              <strong>${t.pwaBannerTitle}</strong>
-              <p>${deferredInstallPrompt ? t.pwaBannerDesc : t.pwaIosHint}</p>
-            </div>
-          </div>
-          <div class="pwa-banner-actions">
-            ${deferredInstallPrompt ? `<button type="button" class="primary small" id="pwa-install-now">${t.pwaInstallBtn}</button>` : ''}
-            <button type="button" class="secondary small" id="pwa-dismiss">${t.pwaDismissBtn}</button>
-          </div>
+      <section class="hero-slideshow" id="hero-slideshow" aria-roledescription="carousel" aria-label="WI9AYAH PRO">
+        <div class="hs-media" aria-hidden="true">
+          ${SLIDE_IMAGES.map(
+            (src, i) => `<img src="${src}" alt="" class="hs-slide${i === 0 ? ' is-active' : ''}" ${i === 0 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy" decoding="async"'} />`
+          ).join('')}
+          <div class="hs-scrim"></div>
         </div>
-      </div>` : ''}
-
-      <div class="hero-backdrop">
-        <section class="hero wrap">
-          <div class="hero-copy">
-            <div class="eyebrow"><span class="live-dot"></span>${t.eyebrow}</div>
-            <h1>${t.title1}<br/><em>${t.title2}</em></h1>
-            <p class="intro">${t.intro}</p>
-            <div class="hero-actions">
+        <div class="wrap hs-content">
+          <div class="hs-copy">
+            <div class="eyebrow hs-eyebrow"><span class="live-dot"></span>${t.eyebrow}</div>
+            <h1 id="hs-title">${t.slides[0].title1}<br/><em>${t.slides[0].title2}</em></h1>
+            <p class="intro hs-intro" id="hs-intro">${t.slides[0].intro}</p>
+            <div class="hero-actions hs-actions">
               <button class="primary large" type="button" data-start="free">${t.start} ${icon('arrow')}</button>
-              <button class="secondary large hero-thesis-btn" type="button" id="hero-thesis-btn">${icon('cap')} ${t.heroThesisBtn}</button>
+              <button class="secondary large hs-thesis-btn" type="button" id="hero-thesis-btn">${icon('cap')} ${t.heroThesisBtn}</button>
             </div>
-            <ul class="trust-strip">
+            <ul class="trust-strip hs-trust">
               <li>${icon('check')}<span>${t.trust1}</span></li>
               <li>${icon('check')}<span>${t.trust2}</span></li>
               <li>${icon('shield')}<span>${t.trust3}</span></li>
             </ul>
           </div>
-          ${renderHeroArt(t)}
-        </section>
-      </div>
+          <div class="hs-bottom-bar">
+            <span class="hs-caption-chip" id="hs-caption">${t.slides[0].caption}</span>
+            <div class="hs-controls">
+              <button type="button" class="hs-arrow" id="hs-prev" aria-label="${t.slidePrev}">${icon(language === 'ar' ? 'chevR' : 'chevL')}</button>
+              <div class="hs-dots" role="tablist">
+                ${SLIDE_IMAGES.map(
+                  (_, i) => `<button type="button" class="hs-dot${i === 0 ? ' is-active' : ''}" aria-label="${i + 1} / ${SLIDE_IMAGES.length}" aria-current="${i === 0 ? 'true' : 'false'}"></button>`
+                ).join('')}
+              </div>
+              <button type="button" class="hs-arrow" id="hs-next" aria-label="${t.slideNext}">${icon(language === 'ar' ? 'chevL' : 'chevR')}</button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section class="quick-actions wrap quick-actions-5" aria-label="${t.home}">
         <button class="qa-tile qa-primary" type="button" data-start="free">
@@ -960,10 +1107,21 @@ function render() {
         </div>
       </section>
 
+      <section id="reviews" class="reviews-section">
+        <div class="wrap section">
+          <div class="section-head center-head">
+            <span class="kicker">02 / ${t.reviewsKicker}</span>
+            <h2>${t.reviewsTitle}</h2>
+            <p>${t.reviewsIntro}</p>
+          </div>
+          <div class="reviews-grid" id="reviews-grid"></div>
+        </div>
+      </section>
+
       <section id="process" class="process-section">
         <div class="wrap section">
           <div class="section-head">
-            <span class="kicker">02 / PROCESS</span>
+            <span class="kicker">03 / PROCESS</span>
             <h2>${t.processTitle}</h2>
             <p>${t.processIntro}</p>
           </div>
@@ -992,7 +1150,7 @@ function render() {
       <section id="track" class="section wrap">
         <div class="track-panel">
           <div class="track-copy">
-            <span class="kicker kicker-light">03 / TRACKING</span>
+            <span class="kicker kicker-light">04 / TRACKING</span>
             <h2>${t.trackTitle}</h2>
             <p>${t.trackDesc}</p>
           </div>
@@ -1019,7 +1177,7 @@ function render() {
 
       <section class="section wrap mini-faq-section">
         <div class="section-head">
-          <span class="kicker">04 / FAQ</span>
+          <span class="kicker">05 / FAQ</span>
           <h2>${t.faqTitle}</h2>
         </div>
         <div class="faq-list mini-faq-list">
@@ -1054,12 +1212,19 @@ function render() {
 
     ${buildFooterHtml(t)}`;
 
-  document.querySelector('#art-label')!.textContent = `${t.artLabel} · ${t.artCaption}`;
+  initHeroSlideshow(t);
   bindFooterEvents(document);
-  document.querySelector('#language')!.addEventListener('click', () => {
-    language = language === 'ar' ? 'en' : 'ar';
-    render();
+
+  // Render reviews immediately with clean fallback, then replace with real verified DB reviews if available
+  const reviewsGrid = document.querySelector<HTMLElement>('#reviews-grid')!;
+  renderReviewsCards(reviewsGrid, t.fallbackReviews, false, t);
+  void fetchPublicReviews().then(live => {
+    if (live.length >= 1 && document.body.contains(reviewsGrid)) {
+      renderReviewsCards(reviewsGrid, live, true, t);
+    }
   });
+
+  document.querySelector('#language')!.addEventListener('click', () => setLanguage(language === 'ar' ? 'en' : 'ar'));
   document.querySelector('#header-account')!.addEventListener('click', () => navigate('account'));
   document.querySelector('#hero-thesis-btn')!.addEventListener('click', () => navigate('thesis'));
   document.querySelector('#card-thesis-btn')!.addEventListener('click', () => navigate('thesis'));
@@ -1076,19 +1241,6 @@ function render() {
   document.querySelectorAll<HTMLButtonElement>('[data-start]').forEach(b =>
     b.addEventListener('click', () => void goToFreeRequestPage())
   );
-
-  document.querySelector('#pwa-install-now')?.addEventListener('click', async () => {
-    if (!deferredInstallPrompt) return;
-    await deferredInstallPrompt.prompt();
-    const res = await deferredInstallPrompt.userChoice;
-    if (res.outcome === 'accepted') deferredInstallPrompt = null;
-    render();
-  });
-  document.querySelector('#pwa-dismiss')?.addEventListener('click', () => {
-    installBannerDismissed = true;
-    try { localStorage.setItem(INSTALL_DISMISSED_KEY, '1'); } catch { /* ignore */ }
-    document.querySelector('.pwa-banner-wrap')?.remove();
-  });
 
   const trackForm = document.querySelector<HTMLFormElement>('#track-form')!;
   const trackBtn = document.querySelector<HTMLButtonElement>('#track-submit')!;
@@ -1177,27 +1329,14 @@ function render() {
   });
 }
 
-// Register Service Worker for full PWA & Web Push
+// Register Service Worker for offline static shell & push readiness
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   });
 }
 
-// Capture PWA install prompt
-window.addEventListener('beforeinstallprompt', event => {
-  event.preventDefault();
-  deferredInstallPrompt = event as BeforeInstallPromptEvent;
-  if (getRoute() === 'home') render();
-});
-
-window.addEventListener('appinstalled', () => {
-  deferredInstallPrompt = null;
-  if (getRoute() === 'home') render();
-});
-
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 window.addEventListener('popstate', () => { render(); window.scrollTo(0, 0); });
 
-// Initialize session first so header accurately displays Sign in vs My account
 void syncSessionToken().finally(() => render());

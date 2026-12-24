@@ -37,7 +37,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           bullets: [
             'الاهتمام الحقيقي بالبحث العلمي والأمانة الأكاديمية.',
             'مساندة الطلبة عبر خدمة تنسيق مجانية سريعة وواضحة المدة (حتى 24 ساعة مستهدفة).',
-            'حماية خصوصية الطالب ومستنداته باستخدام تخزين خاص مشفّر وسياسة حذف تلقائي خلال 48 ساعة للملفات.',
+            'حماية خصوصية الطالب ومستنداته باستخدام تخزين خاص مشفّر وحفظ آمن للملفات داخل الحساب لمدة سنة كاملة.',
             'سهولة الاستخدام والتواصل المباشر مع فريق الدعم داخل حساب كل طالب.'
           ]
         },
@@ -87,10 +87,10 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           ]
         },
         {
-          heading: '3. سياسة الاحتفاظ والحذف التلقائي (48 ساعة)',
+          heading: '3. سياسة التخزين والحفظ (سنة كاملة)',
           paragraphs: [
-            'تُجدوَل ملفات الطلبات والإضافات والنصوص والملفات المسلّمة للحذف التلقائي بعد 48 ساعة من إنشاء الطلب (أو 48 ساعة من تسليم العمل المنجز لمنحك وقتاً كافياً لتنزيله).',
-            'يُحذف الملف الفعلي من مخزن Supabase Storage أولاً، ثم يُحذف سجله من قاعدة البيانات.'
+            'تُحفظ ملفات الطلبات والإضافات والنصوص والملفات المسلّمة داخل حسابك الخاص لمدة سنة كاملة (365 يوماً) من تاريخ الإرسال أو التسليم لتتمكن من الرجوع إليها وتنزيلها في أي وقت طوال العام الدراسي.',
+            'بعد مرور سنة كاملة، تُحذف الملفات المنتهية من مخزن Supabase Storage أولاً ثم من قاعدة البيانات.'
           ],
           bullets: [
             'حسابك الشخصي (الاسم والبريد والصورة الشخصية) ومحادثات الدعم تبقى محفوظة لتتمكن من العودة وتقديم طلبات جديدة.',
@@ -101,7 +101,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
         {
           heading: '4. حقوقك وطلب الحذف اليدوي',
           paragraphs: [
-            'يمكنك تحديث اسمك وصورتك الشخصية أو إزالة صورتك وكلمة مرورك في أي وقت من داخل حسابك. لطلب حذف حسابك بالكامل أو حذف أي رسالة أو ملف قبل انتهاء مدة 48 ساعة، راسلنا عبر support@wi9ayah.pro أو من داخل تبويب الدعم المباشر.'
+            'يمكنك تحديث اسمك وصورتك الشخصية أو كلمة مرورك في أي وقت من داخل حسابك. لطلب حذف حسابك بالكامل أو حذف أي رسالة أو ملف قبل انتهاء مدة السنة، راسلنا عبر support@wi9ayah.pro أو من داخل تبويب الدعم المباشر.'
           ]
         }
       ]
@@ -145,9 +145,9 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           ]
         },
         {
-          heading: '5. الحذف التلقائي والنسخ الاحتياطية',
+          heading: '5. مدة التخزين والنسخ الاحتياطية',
           paragraphs: [
-            'بموجب سياسة الخدمة، تُحذف ملفات الطلبات والإضافات والملفات المسلّمة تلقائياً بعد 48 ساعة. نوصي بالاحتفاظ بنسخة شخصية من ملفاتك الأصلية والمستلمة فور تنزيلها.'
+            'تُحفظ ملفات الطلبات والإضافات والملفات المسلّمة داخل حسابك لمدة سنة كاملة (365 يوماً)، ونوصي دائماً بالاحتفاظ بنسخة شخصية من ملفاتك الأصلية والمستلمة.'
           ]
         }
       ]
@@ -175,8 +175,8 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           a: 'ادخل إلى حسابك واختر «إضافة ملفات أو نص للدمج» داخل الطلب نفسه. تتحول حالة الطلب إلى «في انتظار الدمج» وتبدأ فترة انتظار تصل إلى 24 ساعة.'
         },
         {
-          q: 'متى تُحذف ملفاتي؟ وهل يُحذف حسابي أيضاً؟',
-          a: 'تُحذف ملفات الطلبات والإضافات والملفات المسلّمة تلقائياً بعد 48 ساعة. حسابك الشخصي ومحادثات الدعم تبقى محفوظة لتستخدمها متى شئت.'
+          q: 'كم مدة حفظ ملفاتي؟ وهل يُحذف حسابي أيضاً؟',
+          a: 'تُحفظ ملفات الطلبات والإضافات والملفات المسلّمة داخل حسابك لمدة سنة كاملة (365 يوماً)، وحسابك الشخصي ومحادثات الدعم تبقى محفوظة دائماً.'
         },
         {
           q: 'كيف أتواصل مباشرة مع فريق الدعم؟',
@@ -208,7 +208,7 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           bullets: [
             'Genuine dedication to scientific research and academic integrity.',
             'Supporting students through a fast, clear free formatting service (up to 24h target turnaround).',
-            'Protecting student privacy with private encrypted storage and automatic 48-hour deletion for request files.',
+            'Protecting student privacy with private encrypted storage and 1 full year of safe file access.',
             'Simple accounts with direct support messaging inside your workspace.'
           ]
         },
@@ -255,10 +255,10 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           ]
         },
         {
-          heading: '3. 48-Hour File Retention & Deletion',
+          heading: '3. 1-Year File Storage & Retention',
           paragraphs: [
-            'Submitted files, additions, pasted text, and delivered files are scheduled for automatic deletion 48 hours after request creation (or 48 hours after delivery so you have time to download your finished file).',
-            'Actual binary objects are removed from Supabase Storage first, followed by database records.'
+            'Submitted files, additions, pasted text, and delivered files are stored privately inside your account for 1 full year (365 days) so you can view and download them throughout the academic year.',
+            'After 1 year, expired binaries are removed from Supabase Storage first, followed by database records.'
           ],
           bullets: [
             'Your registered account (name, email, profile picture) and support history remain active so you can sign back in anytime.',
@@ -313,9 +313,9 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           ]
         },
         {
-          heading: '5. Automatic Deletion',
+          heading: '5. Storage Duration',
           paragraphs: [
-            'Request files, additions, and delivered work are deleted automatically after 48 hours. Please keep local copies of your original and finished files.'
+            'Request files, additions, and delivered work are stored securely inside your account for 1 full year (365 days). We still recommend keeping local backups of your important academic files.'
           ]
         }
       ]
@@ -343,8 +343,8 @@ const content: Record<Language, Record<StaticPageId, PageContent>> = {
           a: 'Yes. Open your request inside /account and click "Add files or text to merge". The status updates to Waiting to Merge with a wait window of up to 24 hours.'
         },
         {
-          q: 'When are my files deleted? Is my account deleted too?',
-          a: 'Request and delivered files are auto-deleted after 48 hours. Your registered account and support messages remain intact.'
+          q: 'How long are my files kept? Is my account deleted too?',
+          a: 'Request and delivered files are stored safely for 1 full year (365 days). Your registered account and support messages stay active.'
         },
         {
           q: 'How do I reach support directly?',

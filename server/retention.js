@@ -114,10 +114,10 @@ export async function purgeSingleRequest(db, requestId, bucket = STORAGE_BUCKET)
 }
 
 /**
- * Enforces the 48-hour retention policy across Supabase Storage and Database.
+ * Enforces the 1-year (365-day) retention policy across Supabase Storage and Database.
  *
  * Deletion ordering guarantee:
- *   1. Identify expired requests (> 48h), expired additions, abandoned pending uploads (> 1h), and expired files.
+ *   1. Identify expired requests (> 365 days), expired additions, abandoned pending uploads (> 1h), and expired files.
  *   2. Remove real binary objects from Storage API FIRST.
  *   3. Only delete DB rows for requests/additions whose storage binaries were confirmed removed!
  *   4. Sweep any orphaned storage objects older than 1 hour not tracked in wi9ayah_files.

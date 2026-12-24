@@ -45,7 +45,7 @@ export function buildNotificationEmail({
     `Language: ${clientLanguage.toUpperCase()}`,
     `Submitted At (UTC): ${createdAt}`,
     ...(waitUntil ? [`Addition Wait Until (UTC, 24h max): ${waitUntil}`] : []),
-    `Scheduled Retention Deletion (UTC, 48h): ${expiresAt}`,
+    `Scheduled Retention Expiry (UTC, 1 year / 365 days): ${expiresAt}`,
     `Attachments (${files.length}): ${files.length ? files.map(f => `${f.name} (${formatBytes(f.size)})`).join(', ') : 'None'}`,
     ...(attachmentsNote ? [`Note: ${attachmentsNote}`] : []),
     '',
@@ -71,7 +71,7 @@ export function buildNotificationEmail({
         <tr><td style="padding:6px 0;color:#536b64;">Service</td><td style="padding:6px 0;">${escapeHtml(serviceLabel(service))}</td></tr>
         <tr><td style="padding:6px 0;color:#536b64;">Submitted At</td><td style="padding:6px 0;" dir="ltr">${escapeHtml(createdAt)}</td></tr>
         ${waitUntil ? `<tr><td style="padding:6px 0;color:#536b64;">Addition Wait Until</td><td style="padding:6px 0;" dir="ltr">${escapeHtml(waitUntil)}</td></tr>` : ''}
-        <tr><td style="padding:6px 0;color:#536b64;">48h Deletion Target</td><td style="padding:6px 0;" dir="ltr">${escapeHtml(expiresAt)}</td></tr>
+        <tr><td style="padding:6px 0;color:#536b64;">Storage Retention (1 year)</td><td style="padding:6px 0;" dir="ltr">${escapeHtml(expiresAt)}</td></tr>
       </table>
       <hr style="border:0;border-top:1px solid #dce4d9;margin:16px 0;" />
       <h3 style="margin:0 0 8px;font-size:15px;">Attachments (${files.length})</h3>
@@ -80,7 +80,7 @@ export function buildNotificationEmail({
       <h3 style="margin:16px 0 8px;font-size:15px;">Submitted Text</h3>
       <div style="white-space:pre-wrap;background:#f4f7f1;border:1px solid #dce4d9;border-radius:8px;padding:12px;font-size:14px;">${escapeHtml(text || '(No text provided — see attached files.)')}</div>
       <p style="margin-top:18px;font-size:12px;color:#536b64;">
-        Retention note: Application records &amp; Supabase Storage files are scheduled for deletion 48 hours after request creation.
+        Retention note: Application records &amp; Supabase Storage files are kept for 1 full year (365 days).
         Email copies delivered to this inbox follow the mailbox owner's retention rules.
       </p>
     </div>

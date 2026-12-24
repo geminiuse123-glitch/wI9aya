@@ -29,6 +29,41 @@ import {
   type SupportMessageDTO
 } from './api';
 import { supabase } from './supabase';
+import { openFileViewer } from './viewer';
+
+function renderAccountSkeleton(container: HTMLElement, loadingLabel: string) {
+  container.innerHTML = `<div class="acc-skeleton-wrap" role="status" aria-live="polite" aria-label="${loadingLabel}">
+    <div class="acc-sk-banner">
+      <div class="acc-sk-id">
+        <span class="sk sk-circle"></span>
+        <div class="acc-sk-lines">
+          <span class="sk sk-line sk-w-45"></span>
+          <span class="sk sk-line sk-w-30"></span>
+        </div>
+      </div>
+      <div class="acc-sk-pills">
+        <span class="sk sk-pill"></span>
+        <span class="sk sk-pill"></span>
+        <span class="sk sk-pill"></span>
+      </div>
+    </div>
+    <div class="acc-sk-tabs">
+      <span class="sk sk-tab"></span>
+      <span class="sk sk-tab"></span>
+      <span class="sk sk-tab"></span>
+    </div>
+    <div class="acc-sk-card">
+      <span class="sk sk-line sk-w-35"></span>
+      <span class="sk sk-bar"></span>
+      <span class="sk sk-line sk-w-70"></span>
+      <span class="sk sk-line sk-w-50"></span>
+    </div>
+    <div class="acc-sk-loader-note">
+      <span class="acc-clean-spinner" aria-hidden="true"></span>
+      <small>${loadingLabel}</small>
+    </div>
+  </div>`;
+}
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -193,22 +228,31 @@ export async function renderAccount(opts: AccountViewOptions) {
         supportStaff: 'الدعم',
         refresh: 'تحديث',
         profileTitle: 'المعلومات الشخصية',
-        profileSub: 'حدّث اسمك أو صورتك الشخصية في أي وقت.',
+        profileSub: 'تحكّم في اسمك وصورتك وأمان حسابك بكل سهولة.',
+        memberSince: 'عضو منذ',
+        emailReadOnly: 'البريد الإلكتروني (معرّف الدخول)',
+        storageCardTitle: 'مساحة التخزين والخصوصية',
+        storageCardDesc: 'تُحفظ جميع ملفاتك وطلباتك المنجزة بأمان داخل حسابك لمدة سنة كاملة (365 يوماً) مع إمكانية القراءة والتنزيل في أي وقت.',
+        storageBadge: 'حفظ آمن · 365 يوماً',
+        privacyLink: 'سياسة الخصوصية',
+        termsLink: 'الشروط والأحكام',
+        showPass: 'إظهار',
+        hidePass: 'إخفاء',
         saveProfile: 'حفظ التغييرات',
-        savedProfile: 'تم الحفظ بنجاح.',
-        changePassTitle: 'كلمة المرور',
+        savedProfile: '✓ تم حفظ التغييرات بنجاح',
+        changePassTitle: 'الأمان وكلمة المرور',
         newPassword: 'كلمة المرور الجديدة',
-        updatePass: 'تحديث',
-        passUpdated: 'تم تحديث كلمة المرور.',
-        pushTitle: 'إشعارات التطبيق',
+        updatePass: 'تحديث كلمة المرور',
+        passUpdated: '✓ تم تحديث كلمة المرور بنجاح',
+        pushTitle: 'إشعارات الحساب',
         pushDesc: 'تنبيه فوري عند تسليم ملفك أو رد الدعم.',
         pushEnable: 'تفعيل الإشعارات',
         pushDisable: 'إيقاف الإشعارات',
         pushEnabledMsg: 'الإشعارات مفعّلة.',
-        pushUnavailable: 'قريباً — بانتظار تفعيل مفاتيح الإشعارات على الخادم.',
+        pushUnavailable: 'بانتظار تفعيل مفاتيح الإشعارات على الخادم.',
         pushDenied: 'الإشعارات محظورة من إعدادات المتصفح.',
-        pushUnsupported: 'غير مدعوم بهذا المتصفح (على iPhone ثبّت التطبيق أولاً).',
-        loading: 'جارٍ تحميل حسابك...'
+        pushUnsupported: 'غير مدعوم بهذا المتصفح.',
+        loading: 'جارٍ تجهيز مساحتك...'
       }
     : {
         home: 'Home',
@@ -282,22 +326,31 @@ export async function renderAccount(opts: AccountViewOptions) {
         supportStaff: 'Support',
         refresh: 'Refresh',
         profileTitle: 'Personal info',
-        profileSub: 'Update your name or profile photo anytime.',
+        profileSub: 'Manage your name, photo, and security effortlessly.',
+        memberSince: 'Member since',
+        emailReadOnly: 'Email address (sign-in ID)',
+        storageCardTitle: 'Storage & privacy',
+        storageCardDesc: 'All submitted and delivered files are safely stored inside your account for 1 full year (365 days) with instant in-app reading.',
+        storageBadge: 'Safe storage · 365 days',
+        privacyLink: 'Privacy policy',
+        termsLink: 'Terms',
+        showPass: 'Show',
+        hidePass: 'Hide',
         saveProfile: 'Save changes',
-        savedProfile: 'Saved.',
-        changePassTitle: 'Password',
+        savedProfile: '✓ Changes saved successfully',
+        changePassTitle: 'Security & password',
         newPassword: 'New password',
-        updatePass: 'Update',
-        passUpdated: 'Password updated.',
-        pushTitle: 'Push alerts',
+        updatePass: 'Update password',
+        passUpdated: '✓ Password updated successfully',
+        pushTitle: 'Account alerts',
         pushDesc: 'Get notified when files arrive or support replies.',
         pushEnable: 'Enable alerts',
         pushDisable: 'Disable alerts',
         pushEnabledMsg: 'Alerts enabled.',
-        pushUnavailable: 'Coming soon — server push keys pending.',
+        pushUnavailable: 'Server push keys pending setup.',
         pushDenied: 'Notifications blocked in browser settings.',
-        pushUnsupported: 'Not supported here (add to Home Screen on iPhone).',
-        loading: 'Loading account...'
+        pushUnsupported: 'Not supported on this browser.',
+        loading: 'Preparing your workspace...'
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
@@ -338,7 +391,7 @@ export async function renderAccount(opts: AccountViewOptions) {
     return;
   }
 
-  body.append(el('p', t.loading, 'admin-empty'));
+  renderAccountSkeleton(body, t.loading);
   let me: AccountMeResponse;
   try {
     me = await fetchAccountMe(token);
@@ -555,11 +608,11 @@ export async function renderAccount(opts: AccountViewOptions) {
         if (ar) {
           const l1 = el('a', 'الشروط', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
           const l2 = el('a', 'الخصوصية', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
-          termsSpan.append('أوافق على ', l1, ' و', l2, ' وحذف الملفات بعد 48 ساعة.');
+          termsSpan.append('أوافق على ', l1, ' و', l2, ' وحفظ الملفات لمدة سنة كاملة.');
         } else {
           const l1 = el('a', 'Terms', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
           const l2 = el('a', 'Privacy', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
-          termsSpan.append('I agree to ', l1, ', ', l2, ', and 48h file deletion.');
+          termsSpan.append('I agree to ', l1, ', ', l2, ', and 1-year file storage.');
         }
         termsL.append(termsC, termsSpan);
 
@@ -666,6 +719,9 @@ export async function renderAccount(opts: AccountViewOptions) {
       const em = el('span', data.profile.email, 'acc-email');
       em.dir = 'ltr';
       names.append(em);
+      if (data.profile.createdAt) {
+        names.append(el('small', `${t.memberSince}: ${formatDateTimeLatn(data.profile.createdAt, lang)}`, 'acc-member-since num-latn'));
+      }
       idBlock.append(names);
 
       const ctaBlock = el('div', undefined, 'acc-hero-actions');
@@ -742,7 +798,21 @@ export async function renderAccount(opts: AccountViewOptions) {
           viewBtn.disabled = true;
           try {
             const signed = await fetchAccountFileUrl(accessToken, file.id, 'view');
-            window.open(signed.url, '_blank', 'noopener,noreferrer');
+            openFileViewer({
+              file,
+              signedViewUrl: signed.url,
+              lang,
+              onDownload: async () => {
+                try {
+                  const dl = await fetchAccountFileUrl(accessToken, file.id, 'download');
+                  const a = document.createElement('a');
+                  a.href = dl.url;
+                  a.download = dl.name;
+                  a.rel = 'noopener noreferrer';
+                  a.click();
+                } catch { /* ignore */ }
+              }
+            });
           } catch (err) {
             window.alert(getApiErrorMessage(err instanceof ApiError ? err.code : 'service_error', lang));
           } finally {
@@ -1072,6 +1142,7 @@ export async function renderAccount(opts: AccountViewOptions) {
 
       const thread = el('div', undefined, 'chat-thread acc-chat-thread');
       thread.setAttribute('aria-live', 'polite');
+      thread.innerHTML = `<div class="chat-sk-wrap"><span class="sk sk-bubble"></span><span class="sk sk-bubble is-mine"></span></div>`;
 
       const form = el('form', undefined, 'acc-chat-form');
       const textarea = el('textarea');
@@ -1195,9 +1266,18 @@ export async function renderAccount(opts: AccountViewOptions) {
       lastL.append(lastI);
       row.append(firstL, lastL);
 
+      const emailReadL = el('label', t.emailReadOnly, 'field-block');
+      const emailReadI = el('input');
+      emailReadI.type = 'email';
+      emailReadI.dir = 'ltr';
+      emailReadI.value = data.profile.email;
+      emailReadI.readOnly = true;
+      emailReadI.className = 'readonly-input';
+      emailReadL.append(emailReadI);
+
       const saveBtn = el('button', t.saveProfile, 'primary');
       saveBtn.type = 'submit';
-      form.append(picker, row, errMsg, statusMsg, saveBtn);
+      form.append(picker, row, emailReadL, errMsg, statusMsg, saveBtn);
       form.addEventListener('submit', async e => {
         e.preventDefault();
         errMsg.textContent = '';
@@ -1297,16 +1377,39 @@ export async function renderAccount(opts: AccountViewOptions) {
       };
       void initPush();
 
+      const storageCard = el('section', undefined, 'acc-settings-card acc-storage-card');
+      storageCard.append(
+        el('span', t.storageBadge, 'tag success'),
+        el('h2', t.storageCardTitle),
+        el('p', t.storageCardDesc, 'clean-muted')
+      );
+      const policyRow = el('div', undefined, 'acc-policy-links');
+      const privA = el('a', t.privacyLink, 'inline-link');
+      privA.href = '/privacy';
+      const termA = el('a', t.termsLink, 'inline-link');
+      termA.href = '/terms';
+      policyRow.append(privA, termA);
+      storageCard.append(policyRow);
+
       const passCard = el('section', undefined, 'acc-settings-card');
       passCard.append(el('h2', t.changePassTitle));
       const passForm = el('form', undefined, 'auth-form');
       const newPassL = el('label', `${t.newPassword} (${t.passHint})`, 'field-block');
+      const passWrap = el('div', undefined, 'pass-toggle-wrap');
       const newPassI = el('input');
       newPassI.type = 'password';
       newPassI.dir = 'ltr';
       newPassI.minLength = 8;
       newPassI.required = true;
-      newPassL.append(newPassI);
+      const togglePassBtn = el('button', t.showPass, 'acc-mini-btn pass-eye-btn');
+      togglePassBtn.type = 'button';
+      togglePassBtn.addEventListener('click', () => {
+        const show = newPassI.type === 'password';
+        newPassI.type = show ? 'text' : 'password';
+        togglePassBtn.textContent = show ? t.hidePass : t.showPass;
+      });
+      passWrap.append(newPassI, togglePassBtn);
+      newPassL.append(passWrap);
       const passStatus = el('small', '', 'notice-inline');
       const passErr = el('small', '', 'error');
       const passBtn = el('button', t.updatePass, 'secondary small');
@@ -1331,7 +1434,7 @@ export async function renderAccount(opts: AccountViewOptions) {
       });
       passCard.append(passForm);
 
-      secCol.append(pushCard, passCard);
+      secCol.append(storageCard, pushCard, passCard);
       grid.append(infoCard, secCol);
       panel.append(grid);
     }

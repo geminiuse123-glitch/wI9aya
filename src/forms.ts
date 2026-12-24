@@ -96,7 +96,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         reviewText: 'النص المرفق',
         reviewTextYes: 'مرفق',
         reviewTextNo: 'بدون نص ملصق',
-        consent: 'أفهم وأوافق على أن ملفات الطلبات والملفات المسلّمة تُحذف تلقائياً بعد 48 ساعة.',
+        consent: 'أفهم وأوافق على شروط الاستخدام وحفظ ملفات الطلبات والملفات المسلّمة داخل حسابي لمدة سنة كاملة.',
         next: 'التالي',
         prev: 'السابق',
         submitReq: 'تأكيد وإرسال الطلب',
@@ -111,7 +111,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         copy: 'نسخ الرقم',
         copied: 'تم النسخ!',
         copyFail: 'تعذر النسخ يدوياً، حدد الرقم وانسخه.',
-        expiresLabel: 'موعد الحذف التلقائي (48 ساعة)',
+        expiresLabel: 'مدة الحفظ داخل حسابك (سنة كاملة)',
         waitUntilLabel: 'فترة انتظار الدمج حتى',
         goAccount: 'الانتقال إلى طلباتي',
         newReq: 'إرسال طلب آخر',
@@ -119,7 +119,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         asideItems: [
           ['clock', 'مدة مستهدفة تصل إلى 24 ساعة للتنسيق المجاني.'],
           ['file', 'دعم PDF وDOC وDOCX وصور مرجعية PNG/JPG/WebP.'],
-          ['shield', 'تخزين خاص مشفّر وحذف تلقائي بعد 48 ساعة.'],
+          ['shield', 'تخزين خاص مشفّر وحفظ ملفاتك داخل حسابك لمدة سنة كاملة.'],
           ['spark', 'إمكانية التقييم وطلب تعديل بسيط واحد بعد التسليم.']
         ]
       }
@@ -154,7 +154,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         reviewText: 'Pasted text',
         reviewTextYes: 'Included',
         reviewTextNo: 'None',
-        consent: 'I understand and agree that request and delivered files are auto-deleted after 48 hours.',
+        consent: 'I agree to the terms of service and 1-year private storage for my submitted and delivered files.',
         next: 'Next',
         prev: 'Back',
         submitReq: 'Confirm & submit request',
@@ -169,7 +169,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         copy: 'Copy code',
         copied: 'Copied!',
         copyFail: 'Copy unavailable — please copy manually.',
-        expiresLabel: 'Auto-deletion target (48h)',
+        expiresLabel: 'Stored privately until (1 year)',
         waitUntilLabel: 'Merge wait until',
         goAccount: 'Go to my requests',
         newReq: 'New request',
@@ -177,7 +177,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
         asideItems: [
           ['clock', 'Target turnaround of up to 24 hours.'],
           ['file', 'Accepts PDF, DOC, DOCX plus PNG/JPG/WebP images.'],
-          ['shield', 'Private encrypted storage with 48-hour auto-deletion.'],
+          ['shield', 'Private encrypted storage kept for 1 full year.'],
           ['spark', 'Includes rating and 1 minor revision after delivery.']
         ]
       };
