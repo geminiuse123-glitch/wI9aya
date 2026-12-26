@@ -37,8 +37,7 @@ self.addEventListener('fetch', event => {
   // Never cache API calls, admin workspace, or private student account data
   if (
     url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/admin') ||
-    url.pathname.startsWith('/account')
+    /^\/(?:(?:ar|en)\/)?(?:admin|account)(?:\/|$)/i.test(url.pathname)
   ) {
     return;
   }

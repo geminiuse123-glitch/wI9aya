@@ -11,7 +11,25 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/wi9ayah-mark.svg" />
     <link rel="apple-touch-icon" href="/wi9ayah-mark.svg" />
-    <link rel="canonical" href="https://www.wi9ayah.pro/" />
+    <link rel="canonical" href="https://www.wi9ayah.pro/ar" />
+    <link rel="alternate" hreflang="ar" href="https://www.wi9ayah.pro/ar" />
+    <link rel="alternate" hreflang="en" href="https://www.wi9ayah.pro/en" />
+    <link rel="alternate" hreflang="x-default" href="https://www.wi9ayah.pro/ar" />
+    <script>
+      (function () {
+        var m = location.pathname.match(/^\/(ar|en)(?:\/|$)/i);
+        var lang = m ? m[1].toLowerCase() : null;
+        if (!lang) {
+          try {
+            var s = localStorage.getItem('wi9ayah_lang');
+            if (s === 'ar' || s === 'en') lang = s;
+          } catch (e) {}
+        }
+        if (!lang) lang = 'ar';
+        document.documentElement.lang = lang;
+        document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+      })();
+    </script>
 
     <title>WI9AYAH PRO | وقاية برو لتنسيق الأبحاث وتجهيز المذكرات</title>
     <meta

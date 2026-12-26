@@ -30,6 +30,7 @@ import {
 } from './api';
 import { supabase } from './supabase';
 import { drawerTriggerHtml } from './drawer';
+import { localizePath } from './i18n';
 import { openFileViewer } from './viewer';
 
 function renderAccountSkeleton(container: HTMLElement, loadingLabel: string) {
@@ -357,7 +358,7 @@ export async function renderAccount(opts: AccountViewOptions) {
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <div class="header-start-group">
       ${drawerTriggerHtml(lang)}
-      <a class="brand" href="/" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'مساحة الطالب' : 'Student Portal'}</small></span></a>
+      <a class="brand" href="${localizePath('/', lang)}" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'مساحة الطالب' : 'Student Portal'}</small></span></a>
     </div>
     <div class="header-actions">
       <button class="secondary small header-desktop-only" id="acc-home" type="button">${t.home}</button>
@@ -415,7 +416,7 @@ export async function renderAccount(opts: AccountViewOptions) {
   function renderAuthCard(container: HTMLElement, mode: 'login' | 'signup', notice: string) {
     container.replaceChildren();
     const card = el('section', undefined, 'auth-card clean-auth-card');
-    card.append(el('span', 'WI9AYAH PRO', 'kicker'));
+    card.append(el('span', ar ? 'بوابة الطلبة' : 'WI9AYAH PRO', 'kicker'));
     card.append(el('h1', t.authTitle));
     card.append(el('p', t.authSub, 'clean-muted'));
 
@@ -610,12 +611,12 @@ export async function renderAccount(opts: AccountViewOptions) {
         termsC.required = true;
         const termsSpan = el('span');
         if (ar) {
-          const l1 = el('a', 'الشروط', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
-          const l2 = el('a', 'الخصوصية', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
+          const l1 = el('a', 'الشروط', 'inline-link'); l1.href = localizePath('/terms', lang); l1.target = '_blank';
+          const l2 = el('a', 'الخصوصية', 'inline-link'); l2.href = localizePath('/privacy', lang); l2.target = '_blank';
           termsSpan.append('أوافق على ', l1, ' و', l2, ' وحفظ الملفات لمدة سنة كاملة.');
         } else {
-          const l1 = el('a', 'Terms', 'inline-link'); l1.href = '/terms'; l1.target = '_blank';
-          const l2 = el('a', 'Privacy', 'inline-link'); l2.href = '/privacy'; l2.target = '_blank';
+          const l1 = el('a', 'Terms', 'inline-link'); l1.href = localizePath('/terms', lang); l1.target = '_blank';
+          const l2 = el('a', 'Privacy', 'inline-link'); l2.href = localizePath('/privacy', lang); l2.target = '_blank';
           termsSpan.append('I agree to ', l1, ', ', l2, ', and 1-year file storage.');
         }
         termsL.append(termsC, termsSpan);
@@ -1389,9 +1390,9 @@ export async function renderAccount(opts: AccountViewOptions) {
       );
       const policyRow = el('div', undefined, 'acc-policy-links');
       const privA = el('a', t.privacyLink, 'inline-link');
-      privA.href = '/privacy';
+      privA.href = localizePath('/privacy', lang);
       const termA = el('a', t.termsLink, 'inline-link');
-      termA.href = '/terms';
+      termA.href = localizePath('/terms', lang);
       policyRow.append(privA, termA);
       storageCard.append(policyRow);
 

@@ -1,5 +1,6 @@
 import type { Language } from './api';
 import { drawerTriggerHtml } from './drawer';
+import { localizePath } from './i18n';
 
 export type StaticPageId = 'about' | 'privacy' | 'terms' | 'faq';
 
@@ -375,23 +376,23 @@ export function renderStaticPage(opts: {
   const data = content[lang][page];
 
   const navLabels = ar
-    ? { home: 'الرئيسية', tools: 'الأدوات', about: 'من نحن', faq: 'الأسئلة الشائعة', privacy: 'سياسة الخصوصية', terms: 'الشروط والأحكام', account: isLoggedIn ? 'حسابي' : 'تسجيل الدخول', back: 'العودة للرئيسية', footer: 'من تطوير وقاية | Developed by WI9AYAH' }
-    : { home: 'Home', tools: 'Tools', about: 'About us', faq: 'FAQ', privacy: 'Privacy policy', terms: 'Terms', account: isLoggedIn ? 'My account' : 'Sign in', back: 'Back home', footer: 'من تطوير وقاية | Developed by WI9AYAH' };
+    ? { home: 'الرئيسية', tools: 'الأدوات', about: 'من نحن', faq: 'الأسئلة الشائعة', privacy: 'سياسة الخصوصية', terms: 'الشروط والأحكام', account: isLoggedIn ? 'حسابي' : 'تسجيل الدخول', back: 'العودة للرئيسية', footer: 'من تطوير وقاية' }
+    : { home: 'Home', tools: 'Tools', about: 'About us', faq: 'FAQ', privacy: 'Privacy policy', terms: 'Terms', account: isLoggedIn ? 'My account' : 'Sign in', back: 'Back home', footer: 'Developed by WI9AYAH' };
 
-  document.title = `${data.title} | WI9AYAH PRO`;
+  document.title = ar ? `${data.title} | وقاية برو` : `${data.title} | WI9AYAH PRO`;
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <div class="header-start-group">
       ${drawerTriggerHtml(lang)}
-      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
+      <a class="brand" href="${localizePath('/', lang)}" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'خدمات أكاديمية' : 'Academic Services'}</small></span></a>
     </div>
     <nav class="desktop-nav" aria-label="${navLabels.home}">
-      <a href="/" data-nav="/">${navLabels.home}</a>
-      <a href="/tools" data-nav="/tools">${navLabels.tools}</a>
-      <a href="/about" data-nav="/about"${page === 'about' ? ' class="nav-home"' : ''}>${navLabels.about}</a>
-      <a href="/faq" data-nav="/faq"${page === 'faq' ? ' class="nav-home"' : ''}>${navLabels.faq}</a>
-      <a href="/privacy" data-nav="/privacy"${page === 'privacy' ? ' class="nav-home"' : ''}>${navLabels.privacy}</a>
-      <a href="/terms" data-nav="/terms"${page === 'terms' ? ' class="nav-home"' : ''}>${navLabels.terms}</a>
+      <a href="${localizePath('/', lang)}" data-nav="/">${navLabels.home}</a>
+      <a href="${localizePath('/tools', lang)}" data-nav="/tools">${navLabels.tools}</a>
+      <a href="${localizePath('/about', lang)}" data-nav="/about"${page === 'about' ? ' class="nav-home"' : ''}>${navLabels.about}</a>
+      <a href="${localizePath('/faq', lang)}" data-nav="/faq"${page === 'faq' ? ' class="nav-home"' : ''}>${navLabels.faq}</a>
+      <a href="${localizePath('/privacy', lang)}" data-nav="/privacy"${page === 'privacy' ? ' class="nav-home"' : ''}>${navLabels.privacy}</a>
+      <a href="${localizePath('/terms', lang)}" data-nav="/terms"${page === 'terms' ? ' class="nav-home"' : ''}>${navLabels.terms}</a>
     </nav>
     <div class="header-actions">
       <button class="language" id="sp-lang" type="button"><span class="lang-desktop">${ar ? 'English' : 'العربية'}</span><span class="lang-mobile">${ar ? 'EN' : 'AR'}</span></button>
@@ -402,11 +403,11 @@ export function renderStaticPage(opts: {
   <footer class="site-footer-dark"><div class="footer-dark-bottom"><div class="wrap footer-bottom-inner">
     <span>${navLabels.footer}</span>
     <div class="footer-links">
-      <a href="/tools" data-nav="/tools">${navLabels.tools}</a>
-      <a href="/about" data-nav="/about">${navLabels.about}</a>
-      <a href="/faq" data-nav="/faq">${navLabels.faq}</a>
-      <a href="/privacy" data-nav="/privacy">${navLabels.privacy}</a>
-      <a href="/terms" data-nav="/terms">${navLabels.terms}</a>
+      <a href="${localizePath('/tools', lang)}" data-nav="/tools">${navLabels.tools}</a>
+      <a href="${localizePath('/about', lang)}" data-nav="/about">${navLabels.about}</a>
+      <a href="${localizePath('/faq', lang)}" data-nav="/faq">${navLabels.faq}</a>
+      <a href="${localizePath('/privacy', lang)}" data-nav="/privacy">${navLabels.privacy}</a>
+      <a href="${localizePath('/terms', lang)}" data-nav="/terms">${navLabels.terms}</a>
     </div>
     <a class="footer-mail-dark" href="mailto:support@wi9ayah.pro" dir="ltr">support@wi9ayah.pro</a>
   </div></div></footer>`;

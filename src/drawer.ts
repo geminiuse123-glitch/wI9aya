@@ -1,4 +1,5 @@
 import type { Language } from './api';
+import { localizePath } from './i18n';
 
 export type DrawerRouteKey =
   | 'home'
@@ -156,7 +157,7 @@ function renderDrawerDom(cfg: DrawerConfig) {
 
   panel.innerHTML = `
     <div class="drw-head">
-      <div class="drw-brand">${cfg.logo}<div><strong>${ar ? 'وقاية برو' : 'WI9AYAH PRO'}</strong><small>WI9AYAH PRO</small></div></div>
+      <div class="drw-brand">${cfg.logo}<div><strong>${ar ? 'وقاية برو' : 'WI9AYAH PRO'}</strong><small>${ar ? 'خدمات أكاديمية' : 'Academic Services'}</small></div></div>
       <button type="button" class="drw-close" id="drw-close" aria-label="${t.close}">${dIcon('close')}</button>
     </div>
 
@@ -166,19 +167,19 @@ function renderDrawerDom(cfg: DrawerConfig) {
 
     <nav class="drw-nav" aria-label="${t.grpMain}">
       <span class="drw-group-lbl">${t.grpMain}</span>
-      ${navItem('home', t.home, 'home', '/', cfg.active === 'home')}
-      ${navItem('thesis', t.thesis, 'cap', '/thesis', cfg.active === 'thesis')}
-      ${navItem('tools', t.tools, 'tools', '/tools', cfg.active === 'tools')}
-      ${navItem('track', t.track, 'search', '/#track', false)}
-      ${navItem('reviews', t.reviews, 'star', '/#reviews', false)}
+      ${navItem('home', t.home, 'home', localizePath('/', cfg.lang), cfg.active === 'home')}
+      ${navItem('thesis', t.thesis, 'cap', localizePath('/thesis', cfg.lang), cfg.active === 'thesis')}
+      ${navItem('tools', t.tools, 'tools', localizePath('/tools', cfg.lang), cfg.active === 'tools')}
+      ${navItem('track', t.track, 'search', localizePath('/#track', cfg.lang), false)}
+      ${navItem('reviews', t.reviews, 'star', localizePath('/#reviews', cfg.lang), false)}
 
       <span class="drw-divider" role="separator"></span>
       <span class="drw-group-lbl">${t.grpAccount}</span>
-      ${navItem('account', t.account, 'user', '/account', cfg.active === 'account')}
-      ${navItem('about', t.about, 'info', '/about', cfg.active === 'about')}
-      ${navItem('faq', t.faq, 'help', '/faq', cfg.active === 'faq')}
-      ${navItem('privacy', t.privacy, 'shield', '/privacy', cfg.active === 'privacy')}
-      ${navItem('terms', t.terms, 'doc', '/terms', cfg.active === 'terms')}
+      ${navItem('account', t.account, 'user', localizePath('/account', cfg.lang), cfg.active === 'account')}
+      ${navItem('about', t.about, 'info', localizePath('/about', cfg.lang), cfg.active === 'about')}
+      ${navItem('faq', t.faq, 'help', localizePath('/faq', cfg.lang), cfg.active === 'faq')}
+      ${navItem('privacy', t.privacy, 'shield', localizePath('/privacy', cfg.lang), cfg.active === 'privacy')}
+      ${navItem('terms', t.terms, 'doc', localizePath('/terms', cfg.lang), cfg.active === 'terms')}
     </nav>
 
     <div class="drw-foot">

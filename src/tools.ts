@@ -1,5 +1,6 @@
 import type { Language } from './api';
 import { drawerTriggerHtml } from './drawer';
+import { localizePath } from './i18n';
 
 type RefStyle = 'apa' | 'mla' | 'chicago';
 type SourceType = 'book' | 'article' | 'website';
@@ -204,13 +205,13 @@ export function renderToolsPage(opts: {
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <div class="header-start-group">
       ${drawerTriggerHtml(lang)}
-      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'الأدوات الأكاديمية' : 'Academic Tools'}</small></span></a>
+      <a class="brand" href="${localizePath('/', lang)}" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'الأدوات الأكاديمية' : 'Academic Tools'}</small></span></a>
     </div>
     <nav class="desktop-nav" aria-label="${t.home}">
-      <a href="/" data-nav="/">${t.home}</a>
-      <a href="/tools" data-nav="/tools" class="nav-home">${t.tools}</a>
-      <a href="/about" data-nav="/about">${t.about}</a>
-      <a href="/faq" data-nav="/faq">${t.faq}</a>
+      <a href="${localizePath('/', lang)}" data-nav="/">${t.home}</a>
+      <a href="${localizePath('/tools', lang)}" data-nav="/tools" class="nav-home">${t.tools}</a>
+      <a href="${localizePath('/about', lang)}" data-nav="/about">${t.about}</a>
+      <a href="${localizePath('/faq', lang)}" data-nav="/faq">${t.faq}</a>
     </nav>
     <div class="header-actions">
       <button class="language" id="tl-lang" type="button"><span class="lang-desktop">${ar ? 'English' : 'العربية'}</span><span class="lang-mobile">${ar ? 'EN' : 'AR'}</span></button>

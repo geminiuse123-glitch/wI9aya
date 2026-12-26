@@ -19,6 +19,7 @@ import {
   type ThesisDegree
 } from './api';
 import { drawerTriggerHtml } from './drawer';
+import { localizePath } from './i18n';
 
 const icons = {
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
@@ -215,7 +216,7 @@ export function renderRequestPage(opts: RequestPageOptions) {
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <div class="header-start-group">
       ${drawerTriggerHtml(lang)}
-      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">WI9AYAH PRO</small></span></a>
+      <a class="brand" href="${localizePath('/', lang)}" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'خدمات أكاديمية' : 'Academic Services'}</small></span></a>
     </div>
     <div class="header-actions">
       <button class="secondary small header-desktop-only" id="rq-back-top" type="button">${ico('back')} ${isAdd ? t.backAccount : t.backHome}</button>
@@ -658,7 +659,7 @@ export function renderThesisPage(opts: ThesisPageOptions) {
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
     <div class="header-start-group">
       ${drawerTriggerHtml(lang)}
-      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">WI9AYAH PRO</small></span></a>
+      <a class="brand" href="${localizePath('/', lang)}" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'خدمات أكاديمية' : 'Academic Services'}</small></span></a>
     </div>
     <div class="header-actions">
       <button class="secondary small header-desktop-only" id="thp-back" type="button">${ico('back')} ${t.backHome}</button>

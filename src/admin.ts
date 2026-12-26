@@ -36,6 +36,7 @@ import {
 } from './api';
 import { supabase } from './supabase';
 import { openFileViewer } from './viewer';
+import { localizePath } from './i18n';
 
 const SEEN_STORAGE_KEY = 'wi9ayah_admin_seen_notifs_v1';
 const SOUND_STORAGE_KEY = 'wi9ayah_admin_sound_enabled_v1';
@@ -408,7 +409,7 @@ export async function renderAdmin(
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
-    <a class="brand" href="/" id="admin-brand">${logo}<span><strong>WI9AYAH <b>PRO</b></strong><small>ADMIN</small></span></a>
+    <a class="brand" href="${localizePath('/', lang)}" id="admin-brand">${logo}<span><strong>${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small>${ar ? 'لوحة الإدارة' : 'ADMIN'}</small></span></a>
     <div class="header-actions" id="admin-header-actions">
       <button class="secondary" id="admin-home" type="button">${t.home}</button>
       <button class="language" id="admin-language" type="button">${ar ? 'English' : 'العربية'}</button>

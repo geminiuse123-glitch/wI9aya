@@ -2,7 +2,15 @@ import './style.css';
 import { clearAccountPolling, renderAccount } from './account';
 import { clearAdminPolling, renderAdmin } from './admin';
 import { renderRequestPage, renderThesisPage } from './forms';
-import { closeDrawer, configureDrawer, drawerTriggerHtml } from './drawer';
+import { drawerTriggerHtml, closeDrawer, configureDrawer } from './drawer';
+import {
+  applyDocumentLanguage,
+  extractLangFromPath,
+  localizePath,
+  persistLanguage,
+  resolveInitialLanguage,
+  switchLanguageUrl
+} from './i18n';
 import { unmountBottomNav } from './nav';
 import { renderStaticPage, type StaticPageId } from './pages';
 import { renderToolsPage } from './tools';
@@ -18,12 +26,16 @@ import {
 } from './api';
 import { supabase } from './supabase';
 
-const LANG_STORAGE_KEY = 'wi9ayah_lang';
-let language: Language = 'ar';
-try {
-  const saved = localStorage.getItem(LANG_STORAGE_KEY);
-  if (saved === 'en' || saved === 'ar') language = saved;
-} catch { /* ignore */ }
+const initialLangState = resolveInitialLanguage(location.pathname);
+let language: Language = initialLangState.lang;
+applyDocumentLanguage(language);
+if (initialLangState.needsCanonicalReplace) {
+  history.replaceState(
+    null,
+    '',
+    localizePath(`${location.pathname}${location.search}${location.hash}`, language)
+  );
+}
 
 let currentAccessToken = '';
 let pendingAuthNotice = '';
@@ -40,7 +52,11 @@ function clearHeroTimer() {
 
 function setLanguage(next: Language) {
   language = next;
-  try { localStorage.setItem(LANG_STORAGE_KEY, next); } catch { /* ignore */ }
+  persistLanguage(next);
+  const nextUrl = switchLanguageUrl(next);
+  if (`${location.pathname}${location.search}${location.hash}` !== nextUrl) {
+    history.pushState(null, '', nextUrl);
+  }
   render();
 }
 
@@ -128,10 +144,11 @@ const copy = {
     supportFactDesc: 'محادثة داخل حسابك + قارئ ملفات داخلي',
     toolsFact: 'أدوات أكاديمية مجانية',
     toolsFactDesc: 'حاسبة كلمات ومولّد مراجع APA/MLA/Chicago',
+    servicesKicker: '01 / خدمات وقاية برو',
     servicesTitle: 'خدمات تناسب مرحلتك الدراسية',
     servicesIntro: 'ابدأ بالتنسيق المجاني فوراً عبر صفحة طلب واضحة، أو احجز تجهيز مذكرتك الجامعية مع فريقنا المتخصص.',
     requestFree: 'اطلب التنسيق المجاني الآن',
-    baKicker: 'BEFORE & AFTER',
+    baKicker: 'قبل وبعد',
     baTitle: 'كيف نحول مسودتك إلى مستند جامعي منسّق؟',
     baIntro: 'توحيد الخطوط والهوامش والعناوين والتوثيق العلمي يرفع وضوح بحثك ويترك انطباعاً أكاديمياً ممتازاً.',
     baBeforeLabel: 'قبل التنسيق',
@@ -145,7 +162,7 @@ const copy = {
     baAfterBody: 'فقرات متزنة بخط أكاديمي موحد وتباعد 1.5، مع ترقيم واضح للعناوين وتوثيق منظم للمراجع.',
     baAfterRef: '(الخطيب، 2025، ص. 14)',
     baAfterFooter: 'صفحة 1 · APA 7',
-    reviewsKicker: 'REVIEWS',
+    reviewsKicker: 'آراء الطلبة',
     reviewsTitle: 'آراء الطلبة والباحثين',
     reviewsIntro: 'انطباعات من تجارب تنسيق الأبحاث والمذكرات على منصة وقاية برو.',
     reviewsVerified: 'تقييم موثّق',
@@ -173,6 +190,7 @@ const copy = {
         ratedAt: null
       }
     ] as PublicReviewDTO[],
+    processKicker: '03 / خطوات العمل',
     processTitle: 'كيف نعمل في 3 خطوات',
     processIntro: 'من رفع ملفاتك وصور التعليمات حتى استلام المستند المنجز وتقييمه.',
     p1: 'أنشئ حسابك فوراً',
@@ -181,16 +199,18 @@ const copy = {
     p2d: 'أرفق مستنداتك وصورك المرجعية واختر نوع المستند والتوثيق والخط والتباعد.',
     p3: 'تابع واستلم واقرأ داخلياً',
     p3d: 'راقب الخط الزمني، استعرض ملفك في قارئ PDF الداخلي، واحتفظ به في حسابك لمدة سنة كاملة.',
+    trackKicker: '04 / تتبع الطلبات',
     trackTitle: 'تتبع ملفاتي',
     trackDesc: 'أدخل رقم التتبع لعرض الحالة السريعة فوراً، أو افتح حسابك لإضافة ملفات واستلام العمل.',
     trackPlaceholder: 'WIQ-XXXXXX',
     lookup: 'عرض الحالة',
     lookingUp: 'جارٍ البحث...',
     openAccount: 'فتح حسابي لإدارة الطلب',
-    toolsBandKicker: 'FREE TOOLS',
+    toolsBandKicker: 'أدوات مجانية',
     toolsBandTitle: 'احسب صفحات بحثك وأنشئ مراجعك في ثوانٍ',
     toolsBandDesc: 'استخدم حاسبة الكلمات والصفحات ومولّد المراجع العلمية (APA 7 · MLA 9 · Chicago) مجاناً بدون تسجيل.',
     toolsBandBtn: 'افتح الأدوات المجانية',
+    faqKicker: '05 / الأسئلة الشائعة',
     faqTitle: 'أسئلة شائعة سريعة',
     faqMore: 'عرض كل الأسئلة الشائعة',
     miniFaq: [
@@ -221,8 +241,8 @@ const copy = {
     footerTrust1: 'حفظ آمن لمدة سنة كاملة',
     footerTrust2: 'تخزين خاص مشفّر',
     footerTrust3: 'قارئ PDF ودعم مباشر',
-    footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
-    footerCopyright: '© 2026 WI9AYAH PRO · جميع الحقوق محفوظة',
+    footerCredit: 'من تطوير وقاية',
+    footerCopyright: '© 2026 وقاية برو · جميع الحقوق محفوظة',
     location: 'مصر · فريق أكاديمي',
     notFound: 'لم نعثر على طلب نشط بهذا الرقم. تأكد من الرقم أو أن مدة الحفظ (سنة كاملة) لم تنتهِ.',
     inProgress: 'قيد التنفيذ',
@@ -317,6 +337,7 @@ const copy = {
     supportFactDesc: 'Direct chat + built-in file viewer',
     toolsFact: 'Free research tools',
     toolsFactDesc: 'Word counter & APA/MLA/Chicago generator',
+    servicesKicker: '01 / WI9AYAH SERVICES',
     servicesTitle: 'Services for every academic stage',
     servicesIntro: 'Start with free formatting on a dedicated request page, or open a thesis preparation inquiry.',
     requestFree: 'Request free formatting',
@@ -362,6 +383,7 @@ const copy = {
         ratedAt: null
       }
     ] as PublicReviewDTO[],
+    processKicker: '03 / PROCESS',
     processTitle: 'How it works in 3 steps',
     processIntro: 'From uploading drafts and instruction photos to reading and downloading your finished work.',
     p1: 'Create your account',
@@ -370,6 +392,7 @@ const copy = {
     p2d: 'Attach documents and reference images, then choose doc type, citation style, font, and spacing.',
     p3: 'Track, preview & keep 1 year',
     p3d: 'Follow the visual timeline, preview PDFs inside the app, and access your work for 365 days.',
+    trackKicker: '04 / TRACKING',
     trackTitle: 'Track my files',
     trackDesc: 'Enter your tracking number for an instant status check, or open your account to manage files.',
     trackPlaceholder: 'WIQ-XXXXXX',
@@ -380,6 +403,7 @@ const copy = {
     toolsBandTitle: 'Count pages & generate citations in seconds',
     toolsBandDesc: 'Use our word/page counter and APA 7 / MLA 9 / Chicago citation generator for free — zero login needed.',
     toolsBandBtn: 'Open free tools',
+    faqKicker: '05 / FAQ',
     faqTitle: 'Quick answers',
     faqMore: 'View all FAQ',
     miniFaq: [
@@ -410,7 +434,7 @@ const copy = {
     footerTrust1: '1-year safe file storage',
     footerTrust2: 'Private encrypted storage',
     footerTrust3: 'In-app PDF reader & chat',
-    footerCredit: 'من تطوير وقاية | Developed by WI9AYAH',
+    footerCredit: 'Developed by WI9AYAH',
     footerCopyright: '© 2026 WI9AYAH PRO · All rights reserved',
     location: 'Egypt · Academic team',
     notFound: 'No active request was found with that number. Check the code or note that 1-year storage may have ended.',
@@ -460,10 +484,11 @@ function icon(name: string) {
 const logo = `<img class="logo-mark" src="${import.meta.env.BASE_URL}wi9ayah-mark.svg" alt="" width="44" height="44"/>`;
 
 function buildFooterHtml(t: typeof copy.ar): string {
+  const ar = language === 'ar';
   return `<footer class="site-footer-dark">
     <div class="wrap footer-dark-grid">
       <div class="footer-brand-col">
-        <a class="brand footer-brand-link" href="/" data-nav="/">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">WI9AYAH PRO</small></span></a>
+        <a class="brand footer-brand-link" href="${localizePath('/', language)}" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'خدمات أكاديمية' : 'Academic Services'}</small></span></a>
         <p class="footer-tagline-dark">${t.footerTagline}</p>
         <div class="footer-badges-row">
           <span class="footer-pill">${icon('pin')} ${t.location}</span>
@@ -473,20 +498,20 @@ function buildFooterHtml(t: typeof copy.ar): string {
       <div class="footer-dark-col">
         <h3>${t.footerServicesTitle}</h3>
         <div class="footer-dark-links">
-          <a href="/request" data-nav="/request">${t.free}</a>
-          <a href="/thesis" data-nav="/thesis">${t.paid}</a>
-          <a href="/tools" data-nav="/tools">${t.toolsBandBtn}</a>
-          <a href="/account" data-nav="/account">${t.myAccount}</a>
+          <a href="${localizePath('/request', language)}" data-nav="/request">${t.free}</a>
+          <a href="${localizePath('/thesis', language)}" data-nav="/thesis">${t.paid}</a>
+          <a href="${localizePath('/tools', language)}" data-nav="/tools">${t.toolsBandBtn}</a>
+          <a href="${localizePath('/account', language)}" data-nav="/account">${t.myAccount}</a>
         </div>
       </div>
 
       <div class="footer-dark-col">
         <h3>${t.footerLinksTitle}</h3>
         <div class="footer-dark-links">
-          <a href="/about" data-nav="/about">${t.about}</a>
-          <a href="/faq" data-nav="/faq">${t.faq}</a>
-          <a href="/privacy" data-nav="/privacy">${t.privacy}</a>
-          <a href="/terms" data-nav="/terms">${t.terms}</a>
+          <a href="${localizePath('/about', language)}" data-nav="/about">${t.about}</a>
+          <a href="${localizePath('/faq', language)}" data-nav="/faq">${t.faq}</a>
+          <a href="${localizePath('/privacy', language)}" data-nav="/privacy">${t.privacy}</a>
+          <a href="${localizePath('/terms', language)}" data-nav="/terms">${t.terms}</a>
         </div>
       </div>
 
@@ -544,7 +569,8 @@ function bindFooterEvents(scope: ParentNode) {
 type AppRoute = 'home' | 'account' | 'admin' | 'tools' | 'request' | 'thesis' | StaticPageId;
 
 function getRoute(): AppRoute {
-  const path = location.pathname.replace(/\/+$/, '');
+  const { subPath } = extractLangFromPath(location.pathname);
+  const path = subPath.replace(/\/+$/, '');
   if (path === '/admin' || location.hash === '#admin') return 'admin';
   if (path === '/account' || location.hash === '#account') return 'account';
   if (path === '/request' || location.hash === '#request') return 'request';
@@ -561,10 +587,10 @@ function navigatePath(target: string) {
   clearAccountPolling();
   clearAdminPolling();
   clearHeroTimer();
-  const normalized = target.startsWith('/') ? target : `/${target}`;
-  const current = location.pathname + location.search;
-  if (current !== normalized || location.hash) {
-    history.pushState(null, '', normalized);
+  const localized = localizePath(target, language);
+  const current = location.pathname + location.search + location.hash;
+  if (current !== localized) {
+    history.pushState(null, '', localized);
   }
   render();
   window.scrollTo(0, 0);
@@ -576,13 +602,38 @@ function navigate(route: 'home' | 'account' | 'admin' | 'tools' | 'request' | 't
 
 function scrollToSection(sectionId: string) {
   if (getRoute() !== 'home') {
-    history.pushState(null, '', '/');
+    history.pushState(null, '', localizePath('/', language));
     render();
   }
   window.requestAnimationFrame(() => {
     const el = document.getElementById(sectionId);
     if (el) el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   });
+}
+
+function setOrCreateMeta(attr: 'name' | 'property', key: string, content: string) {
+  let tag = document.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+  if (!tag) {
+    tag = document.createElement('meta');
+    tag.setAttribute(attr, key);
+    document.head.append(tag);
+  }
+  tag.content = content;
+}
+
+function setOrCreateAlternate(hreflang: string, href: string | null) {
+  let link = document.querySelector<HTMLLinkElement>(`link[rel="alternate"][hreflang="${hreflang}"]`);
+  if (!href) {
+    link?.remove();
+    return;
+  }
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'alternate';
+    link.hreflang = hreflang;
+    document.head.append(link);
+  }
+  link.href = href;
 }
 
 function updateSeoMeta(route: AppRoute) {
@@ -658,11 +709,30 @@ function updateSeoMeta(route: AppRoute) {
   };
 
   const info = routeMeta[route];
+  const canonicalUrl = `https://www.wi9ayah.pro${localizePath(info.path, language)}`;
   document.title = info.title;
-  const descEl = document.querySelector<HTMLMetaElement>('meta[name="description"]');
-  if (descEl && info.desc) descEl.content = info.desc;
+  if (info.desc) setOrCreateMeta('name', 'description', info.desc);
   const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (canonical) canonical.href = `https://www.wi9ayah.pro${info.path}`;
+  if (canonical) canonical.href = canonicalUrl;
+  setOrCreateMeta('property', 'og:locale', ar ? 'ar_AR' : 'en_US');
+  setOrCreateMeta('property', 'og:locale:alternate', ar ? 'en_US' : 'ar_AR');
+  setOrCreateMeta('property', 'og:url', canonicalUrl);
+  setOrCreateMeta('property', 'og:title', info.title);
+  if (info.desc) {
+    setOrCreateMeta('property', 'og:description', info.desc);
+    setOrCreateMeta('name', 'twitter:description', info.desc);
+  }
+  setOrCreateMeta('name', 'twitter:title', info.title);
+
+  if (isPrivate) {
+    setOrCreateAlternate('ar', null);
+    setOrCreateAlternate('en', null);
+    setOrCreateAlternate('x-default', null);
+  } else {
+    setOrCreateAlternate('ar', `https://www.wi9ayah.pro${localizePath(info.path, 'ar')}`);
+    setOrCreateAlternate('en', `https://www.wi9ayah.pro${localizePath(info.path, 'en')}`);
+    setOrCreateAlternate('x-default', `https://www.wi9ayah.pro${localizePath(info.path, 'ar')}`);
+  }
 }
 
 async function syncSessionToken(): Promise<string> {
@@ -822,8 +892,7 @@ function render() {
   clearHeroTimer();
   const t = copy[language];
   const route = getRoute();
-  document.documentElement.lang = language;
-  document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+  applyDocumentLanguage(language);
   updateSeoMeta(route);
 
   if (route === 'admin') {
@@ -850,7 +919,7 @@ function render() {
     if (!currentAccessToken) {
       pendingAuthNotice = t.authGateNotice;
       pendingReturnPath = validAddCode ? `/request?add=${encodeURIComponent(validAddCode)}` : '/request';
-      history.replaceState(null, '', '/account');
+      history.replaceState(null, '', localizePath('/account', language));
       render();
       return;
     }
@@ -970,15 +1039,15 @@ function render() {
     <header class="header"><div class="header-inner wrap">
       <div class="header-start-group">
         ${drawerTriggerHtml(language)}
-        <a class="brand" href="#home" aria-label="WI9AYAH PRO">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
+        <a class="brand" href="#home" aria-label="${language === 'ar' ? 'وقاية برو' : 'WI9AYAH PRO'}">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'خدمات أكاديمية' : 'Academic Services'}</small></span></a>
       </div>
       <nav class="desktop-nav" aria-label="${t.home}">
         <a class="nav-home" href="#home">${t.home}</a>
         <a href="#services">${t.services}</a>
-        <a href="/tools" data-nav="/tools">${t.tools}</a>
+        <a href="${localizePath('/tools', language)}" data-nav="/tools">${t.tools}</a>
         <a href="#reviews">${t.reviews}</a>
         <a href="#track">${t.track}</a>
-        <a href="/about" data-nav="/about">${t.about}</a>
+        <a href="${localizePath('/about', language)}" data-nav="/about">${t.about}</a>
       </nav>
       <div class="header-actions">
         <button class="language" id="language" type="button" aria-label="${langToggleDesktop}">${icon('globe')} <span class="lang-desktop">${langToggleDesktop}</span><span class="lang-mobile">${langToggleLabel}</span></button>
@@ -988,7 +1057,7 @@ function render() {
     </div></header>
 
     <main id="home" class="landing-main">
-      <section class="hero-slideshow" id="hero-slideshow" aria-roledescription="carousel" aria-label="WI9AYAH PRO">
+      <section class="hero-slideshow" id="hero-slideshow" aria-roledescription="carousel" aria-label="${language === 'ar' ? 'وقاية برو' : 'WI9AYAH PRO'}">
         <div class="hs-media" aria-hidden="true">
           ${SLIDE_IMAGES.map(
             (src, i) => `<img src="${src}" alt="" class="hs-slide${i === 0 ? ' is-active' : ''}" ${i === 0 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy" decoding="async"'} />`
@@ -1059,7 +1128,7 @@ function render() {
 
       <section id="services" class="section wrap">
         <div class="section-head">
-          <span class="kicker">01 / WI9AYAH SERVICES</span>
+          <span class="kicker">${t.servicesKicker}</span>
           <h2>${t.servicesTitle}</h2>
           <p>${t.servicesIntro}</p>
         </div>
@@ -1127,7 +1196,7 @@ function render() {
       <section id="process" class="process-section">
         <div class="wrap section">
           <div class="section-head">
-            <span class="kicker">03 / PROCESS</span>
+            <span class="kicker">${t.processKicker}</span>
             <h2>${t.processTitle}</h2>
             <p>${t.processIntro}</p>
           </div>
@@ -1156,7 +1225,7 @@ function render() {
       <section id="track" class="section wrap">
         <div class="track-panel">
           <div class="track-copy">
-            <span class="kicker kicker-light">04 / TRACKING</span>
+            <span class="kicker kicker-light">${t.trackKicker}</span>
             <h2>${t.trackTitle}</h2>
             <p>${t.trackDesc}</p>
           </div>
@@ -1183,7 +1252,7 @@ function render() {
 
       <section class="section wrap mini-faq-section">
         <div class="section-head">
-          <span class="kicker">05 / FAQ</span>
+          <span class="kicker">${t.faqKicker}</span>
           <h2>${t.faqTitle}</h2>
         </div>
         <div class="faq-list mini-faq-list">
@@ -1197,7 +1266,7 @@ function render() {
             .join('')}
         </div>
         <div class="mini-faq-more">
-          <a href="/faq" data-nav="/faq" class="secondary">${t.faqMore} ${icon('arrow')}</a>
+          <a href="${localizePath('/faq', language)}" data-nav="/faq" class="secondary">${t.faqMore} ${icon('arrow')}</a>
         </div>
       </section>
 
@@ -1343,7 +1412,23 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
-window.addEventListener('popstate', () => { render(); window.scrollTo(0, 0); });
+function syncLangFromUrlOnHistory() {
+  const { urlLang } = extractLangFromPath(location.pathname);
+  if (urlLang && urlLang !== language) {
+    language = urlLang;
+    persistLanguage(urlLang);
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  syncLangFromUrlOnHistory();
+  render();
+  window.scrollTo(0, 0);
+});
+window.addEventListener('popstate', () => {
+  syncLangFromUrlOnHistory();
+  render();
+  window.scrollTo(0, 0);
+});
 
 void syncSessionToken().finally(() => render());
