@@ -1,4 +1,5 @@
 import type { Language } from './api';
+import { drawerTriggerHtml } from './drawer';
 
 export type StaticPageId = 'about' | 'privacy' | 'terms' | 'faq';
 
@@ -380,8 +381,11 @@ export function renderStaticPage(opts: {
   document.title = `${data.title} | WI9AYAH PRO`;
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
-    <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
-    <nav aria-label="${navLabels.home}">
+    <div class="header-start-group">
+      ${drawerTriggerHtml(lang)}
+      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
+    </div>
+    <nav class="desktop-nav" aria-label="${navLabels.home}">
       <a href="/" data-nav="/">${navLabels.home}</a>
       <a href="/tools" data-nav="/tools">${navLabels.tools}</a>
       <a href="/about" data-nav="/about"${page === 'about' ? ' class="nav-home"' : ''}>${navLabels.about}</a>
@@ -390,8 +394,8 @@ export function renderStaticPage(opts: {
       <a href="/terms" data-nav="/terms"${page === 'terms' ? ' class="nav-home"' : ''}>${navLabels.terms}</a>
     </nav>
     <div class="header-actions">
-      <button class="language" id="sp-lang" type="button">${ar ? 'English' : 'العربية'}</button>
-      <button class="primary" id="sp-account" type="button">${navLabels.account}</button>
+      <button class="language" id="sp-lang" type="button"><span class="lang-desktop">${ar ? 'English' : 'العربية'}</span><span class="lang-mobile">${ar ? 'EN' : 'AR'}</span></button>
+      <button class="primary header-account" id="sp-account" type="button">${navLabels.account}</button>
     </div>
   </div></header>
   <main class="wrap static-main" id="sp-body"></main>

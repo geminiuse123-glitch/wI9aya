@@ -2,7 +2,8 @@ import './style.css';
 import { clearAccountPolling, renderAccount } from './account';
 import { clearAdminPolling, renderAdmin } from './admin';
 import { renderRequestPage, renderThesisPage } from './forms';
-import { mountBottomNav, unmountBottomNav } from './nav';
+import { closeDrawer, configureDrawer, drawerTriggerHtml } from './drawer';
+import { unmountBottomNav } from './nav';
 import { renderStaticPage, type StaticPageId } from './pages';
 import { renderToolsPage } from './tools';
 import {
@@ -687,16 +688,18 @@ async function goToFreeRequestPage(addCode = '') {
   navigatePath(target);
 }
 
-function mountAppBottomNav(active: 'home' | 'services' | 'track' | 'account' | 'none') {
-  mountBottomNav({
+function mountDrawer(active: AppRoute) {
+  unmountBottomNav();
+  if (active === 'admin') return;
+  configureDrawer({
     lang: language,
     active,
     isLoggedIn: Boolean(currentAccessToken),
-    onHome: () => navigate('home'),
-    onServices: () => scrollToSection('services'),
-    onNewRequest: () => void goToFreeRequestPage(),
-    onTrack: () => scrollToSection('track'),
-    onAccount: () => navigate('account')
+    logo,
+    onNavigate: (p) => navigatePath(p),
+    onScrollSection: (id) => scrollToSection(id),
+    onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
+    onStartFree: () => void goToFreeRequestPage()
   });
 }
 
@@ -825,6 +828,7 @@ function render() {
 
   if (route === 'admin') {
     clearAccountPolling();
+    closeDrawer();
     unmountBottomNav();
     void renderAdmin(
       document.querySelector<HTMLElement>('#app')!,
@@ -851,7 +855,6 @@ function render() {
       return;
     }
 
-    mountAppBottomNav('none');
     renderRequestPage({
       root: document.querySelector<HTMLElement>('#app')!,
       lang: language,
@@ -869,13 +872,13 @@ function render() {
         navigate('account');
       }
     });
+    mountDrawer('request');
     return;
   }
 
   if (route === 'thesis') {
     clearAccountPolling();
     clearAdminPolling();
-    mountAppBottomNav('none');
     renderThesisPage({
       root: document.querySelector<HTMLElement>('#app')!,
       lang: language,
@@ -886,6 +889,7 @@ function render() {
       onNavigate: (p) => navigatePath(p),
       onBindFooter: (scope) => bindFooterEvents(scope)
     });
+    mountDrawer('thesis');
     return;
   }
 
@@ -895,7 +899,6 @@ function render() {
     pendingAuthNotice = '';
     const tab = pendingAccountTab;
     pendingAccountTab = 'requests';
-    mountAppBottomNav('account');
     void renderAccount({
       root: document.querySelector<HTMLElement>('#app')!,
       lang: language,
@@ -916,13 +919,13 @@ function render() {
         }
       }
     });
+    mountDrawer('account');
     return;
   }
 
   if (route === 'tools') {
     clearAccountPolling();
     clearAdminPolling();
-    mountAppBottomNav('none');
     renderToolsPage({
       root: document.querySelector<HTMLElement>('#app')!,
       lang: language,
@@ -935,13 +938,13 @@ function render() {
       onOpenThesis: () => navigate('thesis'),
       onBindFooter: (scope) => bindFooterEvents(scope)
     });
+    mountDrawer('tools');
     return;
   }
 
   if (route === 'about' || route === 'privacy' || route === 'terms' || route === 'faq') {
     clearAccountPolling();
     clearAdminPolling();
-    mountAppBottomNav('none');
     renderStaticPage({
       root: document.querySelector<HTMLElement>('#app')!,
       page: route,
@@ -951,12 +954,12 @@ function render() {
       onToggleLanguage: () => setLanguage(language === 'ar' ? 'en' : 'ar'),
       onNavigate: (p) => navigatePath(p)
     });
+    mountDrawer(route);
     return;
   }
 
   clearAccountPolling();
   clearAdminPolling();
-  mountAppBottomNav('home');
 
   // Public interface contains ZERO links to /admin.
   const isLoggedIn = Boolean(currentAccessToken);
@@ -965,7 +968,10 @@ function render() {
 
   document.querySelector('#app')!.innerHTML = `
     <header class="header"><div class="header-inner wrap">
-      <a class="brand" href="#home" aria-label="WI9AYAH PRO">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
+      <div class="header-start-group">
+        ${drawerTriggerHtml(language)}
+        <a class="brand" href="#home" aria-label="WI9AYAH PRO">${logo}<span><strong class="brand-name">${language === 'ar' ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${language === 'ar' ? 'WI9AYAH PRO' : 'Academic Services'}</small></span></a>
+      </div>
       <nav class="desktop-nav" aria-label="${t.home}">
         <a class="nav-home" href="#home">${t.home}</a>
         <a href="#services">${t.services}</a>
@@ -1214,6 +1220,7 @@ function render() {
 
   initHeroSlideshow(t);
   bindFooterEvents(document);
+  mountDrawer('home');
 
   // Render reviews immediately with clean fallback, then replace with real verified DB reviews if available
   const reviewsGrid = document.querySelector<HTMLElement>('#reviews-grid')!;

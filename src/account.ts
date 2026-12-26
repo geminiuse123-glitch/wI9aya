@@ -29,6 +29,7 @@ import {
   type SupportMessageDTO
 } from './api';
 import { supabase } from './supabase';
+import { drawerTriggerHtml } from './drawer';
 import { openFileViewer } from './viewer';
 
 function renderAccountSkeleton(container: HTMLElement, loadingLabel: string) {
@@ -354,10 +355,13 @@ export async function renderAccount(opts: AccountViewOptions) {
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
-    <a class="brand" href="/" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'مساحة الطالب' : 'Student Portal'}</small></span></a>
+    <div class="header-start-group">
+      ${drawerTriggerHtml(lang)}
+      <a class="brand" href="/" id="acc-brand">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'مساحة الطالب' : 'Student Portal'}</small></span></a>
+    </div>
     <div class="header-actions">
-      <button class="secondary small" id="acc-home" type="button">${t.home}</button>
-      <button class="language" id="acc-lang" type="button">${ar ? 'English' : 'العربية'}</button>
+      <button class="secondary small header-desktop-only" id="acc-home" type="button">${t.home}</button>
+      <button class="language" id="acc-lang" type="button"><span class="lang-desktop">${ar ? 'English' : 'العربية'}</span><span class="lang-mobile">${ar ? 'EN' : 'AR'}</span></button>
     </div>
   </div></header>
   <main class="wrap account-main" id="acc-body"></main>`;

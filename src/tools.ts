@@ -1,4 +1,5 @@
 import type { Language } from './api';
+import { drawerTriggerHtml } from './drawer';
 
 type RefStyle = 'apa' | 'mla' | 'chicago';
 type SourceType = 'book' | 'article' | 'website';
@@ -201,16 +202,19 @@ export function renderToolsPage(opts: {
       };
 
   root.innerHTML = `<header class="header"><div class="header-inner wrap">
-    <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'الأدوات الأكاديمية' : 'Academic Tools'}</small></span></a>
-    <nav aria-label="${t.home}">
+    <div class="header-start-group">
+      ${drawerTriggerHtml(lang)}
+      <a class="brand" href="/" data-nav="/">${logo}<span><strong class="brand-name">${ar ? 'وقاية <b>برو</b>' : 'WI9AYAH <b>PRO</b>'}</strong><small class="brand-caption">${ar ? 'الأدوات الأكاديمية' : 'Academic Tools'}</small></span></a>
+    </div>
+    <nav class="desktop-nav" aria-label="${t.home}">
       <a href="/" data-nav="/">${t.home}</a>
       <a href="/tools" data-nav="/tools" class="nav-home">${t.tools}</a>
       <a href="/about" data-nav="/about">${t.about}</a>
       <a href="/faq" data-nav="/faq">${t.faq}</a>
     </nav>
     <div class="header-actions">
-      <button class="language" id="tl-lang" type="button">${ar ? 'English' : 'العربية'}</button>
-      <button class="primary" id="tl-account" type="button">${t.account}</button>
+      <button class="language" id="tl-lang" type="button"><span class="lang-desktop">${ar ? 'English' : 'العربية'}</span><span class="lang-mobile">${ar ? 'EN' : 'AR'}</span></button>
+      <button class="primary header-account" id="tl-account" type="button">${t.account}</button>
     </div>
   </div></header>
 
